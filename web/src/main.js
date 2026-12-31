@@ -81,6 +81,7 @@
       this.images = {};
       this.running = false;
       this.mouse = { x: 0, y: 0 };
+      this._canvasRect = null;
       this.touches = new Map();
       this.host = null;
       this.frames = 0;
@@ -137,6 +138,7 @@
       if (w === this.gfx.cssW && h === this.gfx.cssH && dpr === this.gfx.dpr && !this._force) return;
       this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px';
       this.gfx.resize(w, h, dpr);
+      this._canvasRect = this.canvas.getBoundingClientRect();
       if (notify && this.pushEvent) this.pushEvent('resize', w, h);
     }
 
@@ -326,7 +328,7 @@
 
     /* ---------------------------------------------------------------- input */
     _pos(e) {
-      const r = this.canvas.getBoundingClientRect();
+      const r = this._canvasRect || (this._canvasRect = this.canvas.getBoundingClientRect());
       const rotated = !!(root.ATBFoldable && root.ATBFoldable.state && root.ATBFoldable.state.cssRotatedLandscape);
       if (rotated) {
         const x = (e.clientY - r.top) * (this.gfx.cssW / Math.max(1, r.height));

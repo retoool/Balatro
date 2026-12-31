@@ -108,8 +108,8 @@
       if (wpx > PAGE - 2) { scale *= (PAGE - 8) / wpx; wpx = PAGE - 4; hpx = Math.ceil(f.height * scale) + 4; }
       if (hpx > PAGE - 2) return null;
       const sc = this.scratch, ctx = this.sctx;
-      sc.width = wpx; sc.height = hpx;
-      ctx.clearRect(0, 0, wpx, hpx);
+      if (sc.width !== wpx || sc.height !== hpx) { sc.width = wpx; sc.height = hpx; }
+      else ctx.clearRect(0, 0, wpx, hpx);
       ctx.font = this._font(f, scale);
       ctx.textBaseline = 'alphabetic';
       ctx.textAlign = 'left';

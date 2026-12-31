@@ -64,7 +64,7 @@ vec4 effect(vec4 colour, Image tex, vec2 uv, vec2 sc) { return Texel(tex, uv) * 
     constructor(canvas, opts) {
       this.canvas = canvas;
       this.opts = opts || {};
-      const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: true });
+      const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
       if (!gl) throw new Error('WebGL2 is not available');
       this.gl = gl;
       this.cssW = 1280; this.cssH = 720; this.dpr = 1;
@@ -96,6 +96,12 @@ vec4 effect(vec4 colour, Image tex, vec2 uv, vec2 sc) { return Texel(tex, uv) * 
       gl.bindVertexArray(this.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
       gl.bufferData(gl.ARRAY_BUFFER, this.buf.byteLength, gl.DYNAMIC_DRAW);
+      // VAO stores the attribute layout; set it once instead of on every batch flush.
+      gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1); gl.enableVertexAttribArray(2); gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, STRIDE * 4, 0);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, STRIDE * 4, 8);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, STRIDE * 4, 16);
+      gl.vertexAttribPointer(3, 2, gl.FLOAT, false, STRIDE * 4, 32);
 
       this.white = this._makeTexture(1, 1, new Uint8Array([255, 255, 255, 255]));
       this.defaultProg = this._buildProgram('default', FRAG_DEFAULT);
@@ -329,13 +335,7 @@ vec4 effect(vec4 colour, Image tex, vec2 uv, vec2 sc) { return Texel(tex, uv) * 
       if (this.n === 0) return;
       const gl = this.gl;
       if (!this.curTex) { gl.bindTexture(gl.TEXTURE_2D, this.white.tex); this.curTex = this.white; }
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.buf, 0, this.n * STRIDE);
-      gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1); gl.enableVertexAttribArray(2); gl.enableVertexAttribArray(3);
-      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, STRIDE * 4, 0);
-      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, STRIDE * 4, 8);
-      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, STRIDE * 4, 16);
-      gl.vertexAttribPointer(3, 2, gl.FLOAT, false, STRIDE * 4, 32);
       const t0 = performance.now();
       gl.drawArrays(gl.TRIANGLES, 0, this.n);
       this.stats.draws++; this.stats.verts += this.n; this.stats.glMs += performance.now() - t0;
@@ -479,9 +479,10 @@ vec4 effect(vec4 colour, Image tex, vec2 uv, vec2 sc) { return Texel(tex, uv) * 
       const cc = (-m[0] * s + m[2] * c) * sy, d = (-m[1] * s + m[3] * c) * sy;
       const e = m[0] * x + m[2] * y + m[4], f = m[1] * x + m[3] * y + m[5];
       const x0 = -ox, y0 = -oy, x1 = w - ox, y1 = h - oy;
-      const px = (lx, ly) => a * lx + cc * ly + e, py = (lx, ly) => b * lx + d * ly + f;
-      const p00x = px(x0, y0), p00y = py(x0, y0), p10x = px(x1, y0), p10y = py(x1, y0);
-      const p11x = px(x1, y1), p11y = py(x1, y1), p01x = px(x0, y1), p01y = py(x0, y1);
+      const p00x = a * x0 + cc * y0 + e, p00y = b * x0 + d * y0 + f;
+      const p10x = a * x1 + cc * y0 + e, p10y = b * x1 + d * y0 + f;
+      const p11x = a * x1 + cc * y1 + e, p11y = b * x1 + d * y1 + f;
+      const p01x = a * x0 + cc * y1 + e, p01y = b * x0 + d * y1 + f;
       const custom = this.prog.customVertex;
       if (custom) {          // LOVE vertex shaders see raw quad coordinates + the full transform (no CPU batching)
         this.flush();

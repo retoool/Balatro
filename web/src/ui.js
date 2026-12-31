@@ -184,6 +184,11 @@
     fsBtn.setAttribute('data-atb-fs-btn', '1');
 
     const bar = el('div', { class: 'atb-bar' }, [fsBtn]);
+    const isNativeApp = !!(root.BalatroNative || (root.ATBFoldable && root.ATBFoldable.state && root.ATBFoldable.state.isNativeAndroid));
+    if (isNativeApp) {
+      // APK is already fullscreen/edge-to-edge; the browser fullscreen control is unnecessary.
+      return bar;
+    }
     mountRoot().appendChild(bar);
     setupAutoFullscreen(rt);
     return bar;

@@ -21,11 +21,9 @@
   body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; font-family: system-ui, sans-serif; }
   #stage {
     position: fixed; inset: 0; height: 100dvh; box-sizing: border-box; touch-action: none;
-    padding:
-      max(var(--atb-safe-top, 0px), env(safe-area-inset-top))
-      max(var(--atb-safe-right, 0px), env(safe-area-inset-right))
-      max(var(--atb-safe-bottom, 0px), env(safe-area-inset-bottom))
-      max(var(--atb-safe-left, 0px), env(safe-area-inset-left));
+    /* Gameplay canvas fills the entire display including camera cutout/safe areas.
+       Safe insets are only applied to floating controls (toolbar/toast/rotate hint). */
+    padding: 0;
     background: #000; display: flex; flex-direction: column;
   }
   #view { position: relative; width: 100%; height: 100%; flex: 1 1 auto; min-height: 0; }
@@ -87,7 +85,7 @@
   [data-screen-mode="fold-tabletop"] #stage { display: flex; flex-direction: column; }
   [data-screen-mode="fold-tabletop"] #view {
     flex: 0 0 auto;
-    height: calc(var(--atb-hinge-top, 50dvh) - max(var(--atb-safe-top, 0px), env(safe-area-inset-top)));
+    height: var(--atb-hinge-top, 50dvh);
   }
   [data-screen-mode="fold-tabletop"] #tabletop-deck {
     display: flex;
@@ -108,11 +106,7 @@
     height: 100vw;
     transform-origin: top left;
     transform: rotate(90deg);
-    padding:
-      max(var(--atb-safe-right, 0px), env(safe-area-inset-right))
-      max(var(--atb-safe-bottom, 0px), env(safe-area-inset-bottom))
-      max(var(--atb-safe-left, 0px), env(safe-area-inset-left))
-      max(var(--atb-safe-top, 0px), env(safe-area-inset-top));
+    padding: 0;
   }
   html[data-css-rotate="1"] .atb-bar {
     top: max(6px, var(--atb-safe-right, 0px), env(safe-area-inset-right));
