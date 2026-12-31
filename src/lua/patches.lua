@@ -291,13 +291,29 @@ do
     end
   end
 
+  local function reset_area_uibox(area)
+    if area and area.children and area.children.area_uibox then
+      if type(area.children.area_uibox.remove) == 'function' then
+        pcall(area.children.area_uibox.remove, area.children.area_uibox)
+      end
+      area.children.area_uibox = nil
+    end
+  end
+
   if UIBox and type(UIBox.init) == 'function' then
     local raw_uibox_init = UIBox.init
     function UIBox:init(args)
-      if is_mobile_mode() and args and args.definition and args.definition.config
-         and args.definition.config._atb_hand_buttons and args.config then
-        args.config.align = 'tm'
-        args.config.offset = { x = 0, y = -1.25 }
+      if is_mobile_mode() and args and args.definition and args.definition.config and args.config then
+        if args.definition.config._atb_hand_buttons then
+          args.config.align = 'tm'
+          args.config.offset = { x = 0, y = -1.25 }
+        elseif args.config.align == 'cm' and args.config.major and args.config.major == args.config.parent then
+          if G and args.config.parent == G.deck then
+            args.config.offset = { x = 0, y = 0.20 }
+          elseif G and args.config.parent == G.hand then
+            args.config.offset = { x = 0, y = 0.16 }
+          end
+        end
       end
       return raw_uibox_init(self, args)
     end
@@ -310,7 +326,7 @@ do
       if not is_mobile_mode() or not G or self ~= G.hand then
         return raw_cardarea_move(self, dt)
       end
-      local lift = (not G.deck_preview and (G.STATE == G.STATES.SELECTING_HAND or G.STATE == G.STATES.DRAW_TO_HAND)) and 0.15 or 0
+      local lift = (not G.deck_preview and (G.STATE == G.STATES.SELECTING_HAND or G.STATE == G.STATES.DRAW_TO_HAND)) and 0.25 or 0
       local desired_y = G.TILE_H - G.hand.T.h - lift
       local rdt = math.max(0, G.real_dt or dt or 0.016)
       local alpha = math.min(1, 15 * rdt)
@@ -530,7 +546,15 @@ do
     local unit_px = G.TILESIZE * G.TILESCALE
     if unit_px <= 0 then return end
     local vis_w = w / unit_px
-    local wide_mobile = is_mobile_mode() and vis_w > 22.8
+    local mobile_mode = is_mobile_mode()
+    local wide_mobile = mobile_mode and vis_w > 22.8
+
+    local prev_dims = {}
+    for _, area in ipairs({G.hand, G.jokers, G.consumeables, G.deck}) do
+      if area and area.T then
+        prev_dims[area] = { w = area.T.w, h = area.T.h }
+      end
+    end
 
     if wide_mobile then
       local extra_w = math.max(0, math.min(vis_w - 21.4, 8.0))
@@ -550,8 +574,9 @@ do
 
         local play_left = 4.86 - left_shift
         if G.deck and G.deck.T then
+          G.deck.T.h = 1.12 * G.CARD_H
           G.deck.T.x = G.TILE_W + right_shift - G.deck.T.w - 0.35
-          G.deck.T.y = G.TILE_H - G.deck.T.h - 0.1
+          G.deck.T.y = G.TILE_H - G.deck.T.h - 0.30
         end
 
         if G.hand and G.hand.T then
@@ -560,7 +585,7 @@ do
           local base_hand_w = 6 * G.CARD_W
           G.hand.T.w = math.min(base_hand_w + extra_w * 0.92, math.max(base_hand_w, hand_right - play_left))
           G.hand.T.x = play_left + (hand_right - play_left - G.hand.T.w) * 0.5
-          G.hand.T.y = G.TILE_H - G.hand.T.h - 0.15
+          G.hand.T.y = G.TILE_H - G.hand.T.h - 0.25
         end
 
         if G.play and G.play.T and G.hand and G.hand.T then
@@ -637,8 +662,15 @@ do
           G.consumeables.T.y = 0
         end
         if G.deck and G.deck.T then
-          G.deck.T.x = G.TILE_W - G.deck.T.w - 0.5
-          G.deck.T.y = G.TILE_H - G.deck.T.h
+          if mobile_mode then
+            G.deck.T.h = 1.12 * G.CARD_H
+            G.deck.T.x = G.TILE_W - G.deck.T.w - 0.5
+            G.deck.T.y = G.TILE_H - G.deck.T.h - 0.30
+          else
+            G.deck.T.h = 0.95 * G.CARD_H
+            G.deck.T.x = G.TILE_W - G.deck.T.w - 0.5
+            G.deck.T.y = G.TILE_H - G.deck.T.h
+          end
         end
         if G.discard and G.discard.T and G.jokers and G.jokers.T then
           G.discard.T.x = G.jokers.T.x + G.jokers.T.w / 2 + 0.3 + 15
@@ -646,7 +678,7 @@ do
         end
 
         if G.buttons and G.buttons.alignment and G.buttons.alignment.offset then
-          if is_mobile_mode() then
+          if mobile_mode then
             G.buttons.alignment.type = 'tm'
             G.buttons.alignment.offset.x = 0
             G.buttons.alignment.offset.y = -1.25
@@ -666,6 +698,13 @@ do
           safe_call(box, 'align_to_major')
           safe_call(box, 'recalculate')
         end
+      end
+    end
+
+    -- Rebuild area_uibox frames/count labels (e.g. 44/52, 8/8) whenever an area's size changes.
+    for area, prev in pairs(prev_dims) do
+      if area.T and (math.abs(area.T.w - prev.w) > 1e-4 or math.abs(area.T.h - prev.h) > 1e-4) then
+        reset_area_uibox(area)
       end
     end
   end
