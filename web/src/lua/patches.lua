@@ -272,12 +272,333 @@ do
   if Controller and type(Controller.L_cursor_press) == 'function' then
     local raw_L_press = Controller.L_cursor_press
     function Controller:L_cursor_press(x, y)
+      if G then G.__atb_deck_peeked = nil end
+
+      -- On mobile, tapping the dimmed backdrop outside the deck modal closes it immediately.
+      if is_mobile_mode() and G and G.VIEWING_DECK and G.OVERLAY_MENU and G.OVERLAY_MENU.UIRoot
+         and G.FUNCS and type(G.FUNCS.exit_overlay_menu) == 'function' then
+        local px = x or (self.cursor_position and self.cursor_position.x)
+        local py = y or (self.cursor_position and self.cursor_position.y)
+        local denom = (G.TILESCALE and G.TILESIZE) and (G.TILESCALE * G.TILESIZE) or 0
+        local root = G.OVERLAY_MENU.UIRoot
+        local box = root.children and root.children[1]
+        local b = box and (box.VT or box.T)
+        if px and py and denom > 0 and b and b.w and b.h and b.w > 0 and b.h > 0 then
+          local ox = (box.container and box.container ~= box and box.container.T and box.container.T.x) or 0
+          local oy = (box.container and box.container ~= box and box.container.T and box.container.T.y) or 0
+          local wx = px / denom - ox
+          local wy = py / denom - oy
+          local pad = 0.15
+          if wx < b.x - pad or wx > b.x + b.w + pad or wy < b.y - pad or wy > b.y + b.h + pad then
+            ATB_CLEAR_PINNED_TOOLTIP()
+            G.FUNCS.exit_overlay_menu()
+            return
+          end
+        end
+      end
+
       local ret = raw_L_press(self, x, y)
       if is_mobile_mode() and G and G.__atb_pinned_card
          and self.cursor_down and self.cursor_down.target ~= G.__atb_pinned_card then
         ATB_CLEAR_PINNED_TOOLTIP()
       end
       return ret
+    end
+  end
+
+  -- Mobile deck peek: require a short press-and-hold (>= 0.25s) instead of desktop hover,
+  -- display the preview centered in the clear middle play zone away from the finger,
+  -- and dismiss cleanly on release without accidentally opening the full deck modal.
+  if Game and type(Game.update_selecting_hand) == 'function' then
+    local raw_update_selecting_hand = Game.update_selecting_hand
+    function Game:update_selecting_hand(dt)
+      if not is_mobile_mode() then
+        return raw_update_selecting_hand(self, dt)
+      end
+
+      local top_card = self.deck and self.deck.cards and self.deck.cards[1]
+      local card_collide = top_card and top_card.states and top_card.states.collide
+      local saved_collide = card_collide and card_collide.is
+      local deck_collide = self.deck and self.deck.states and self.deck.states.collide and self.deck.states.collide.is
+      local holding_deck = (G and G.CONTROLLER and G.CONTROLLER.is_cursor_down)
+        and not (G and G.OVERLAY_MENU)
+        and (saved_collide or deck_collide)
+
+      -- Suppress desktop cursor-hover preview so a quick tap never flashes or gets stuck.
+      if card_collide then card_collide.is = false end
+      local ok, ret = pcall(raw_update_selecting_hand, self, dt)
+      if card_collide then card_collide.is = saved_collide end
+      if not ok then error(ret) end
+
+      if holding_deck then
+        self.__atb_deck_hold = (self.__atb_deck_hold or 0) + math.max(0, dt or 0.016)
+        if self.__atb_deck_hold >= 0.25 and not self.deck_preview and self.UIDEF and self.UIDEF.deck_preview then
+          G.__atb_deck_peeked = true
+          ATB_CLEAR_PINNED_TOOLTIP()
+          if self.buttons then self.buttons.states.visible = false end
+          local unit_px = (G.TILESIZE and G.TILESCALE) and (G.TILESIZE * G.TILESCALE) or 1
+          local vis_w = (G.__atb_win_w or 0) / math.max(1, unit_px)
+          local wide_mobile = vis_w > 22.8
+          self.deck_preview = UIBox{
+            definition = self.UIDEF.deck_preview(),
+            config = {
+              align = 'cm',
+              offset = { x = wide_mobile and 1.6 or 0, y = -1.2 },
+              major = G.ROOM_ATTACH,
+              bond = 'Weak',
+            },
+          }
+        end
+      else
+        self.__atb_deck_hold = 0
+        if self.deck_preview then
+          if type(self.deck_preview.remove) == 'function' then
+            pcall(self.deck_preview.remove, self.deck_preview)
+          end
+          self.deck_preview = nil
+          if self.buttons then self.buttons.states.visible = true end
+        end
+      end
+
+      return ret
+    end
+  end
+
+  if G and G.FUNCS and type(G.FUNCS.deck_info) == 'function' then
+    local raw_deck_info = G.FUNCS.deck_info
+    G.FUNCS.deck_info = function(e)
+      if G.__atb_deck_peeked then
+        G.__atb_deck_peeked = nil
+        return
+      end
+      ATB_CLEAR_PINNED_TOOLTIP()
+      if G.deck_preview then
+        if type(G.deck_preview.remove) == 'function' then pcall(G.deck_preview.remove, G.deck_preview) end
+        G.deck_preview = nil
+      end
+      return raw_deck_info(e)
+    end
+  end
+
+  -- Compact mobile deck-info modal tabs so the entire modal and Back button fit on short phone screens.
+  if G and G.UIDEF and type(G.UIDEF.deck_info) == 'function' then
+    local raw_deck_info_uidef = G.UIDEF.deck_info
+    G.UIDEF.deck_info = function(_show_remaining)
+      if not is_mobile_mode() then
+        return raw_deck_info_uidef(_show_remaining)
+      end
+      return create_UIBox_generic_options({
+        padding = 0.12,
+        contents = {
+          create_tabs({
+            tabs = _show_remaining and {
+              {
+                label = localize('b_remaining'),
+                chosen = true,
+                tab_definition_function = G.UIDEF.view_deck,
+                tab_definition_function_args = true,
+              },
+              {
+                label = localize('b_full_deck'),
+                tab_definition_function = G.UIDEF.view_deck,
+              },
+            } or {
+              {
+                label = localize('b_full_deck'),
+                chosen = true,
+                tab_definition_function = G.UIDEF.view_deck,
+              },
+            },
+            tab_h = 6.2,
+            snap_to_nav = true,
+          }),
+        },
+      })
+    end
+  end
+
+  -- Mobile-optimized deck view: 2-column rank tallies (7 rows instead of 13) + wider/larger suit rows.
+  if G and G.UIDEF and type(G.UIDEF.view_deck) == 'function' then
+    local raw_view_deck = G.UIDEF.view_deck
+    G.UIDEF.view_deck = function(unplayed_only)
+      if not is_mobile_mode() then
+        return raw_view_deck(unplayed_only)
+      end
+
+      local unit_px = (G.TILESIZE and G.TILESCALE) and (G.TILESIZE * G.TILESCALE) or 1
+      local vis_w = (G.__atb_win_w or 0) / math.max(1, unit_px)
+      local wide_mobile = vis_w > 22.8
+      local row_w = (wide_mobile and 8.2 or 6.8) * G.CARD_W
+      local card_scale = wide_mobile and 0.78 or 0.74
+      local row_h = (wide_mobile and 0.68 or 0.64) * G.CARD_H
+
+      local deck_tables = {}
+      remove_nils(G.playing_cards)
+      G.VIEWING_DECK = true
+      table.sort(G.playing_cards, function(a, b) return a:get_nominal('suit') > b:get_nominal('suit') end)
+      local SUITS = { Spades = {}, Hearts = {}, Clubs = {}, Diamonds = {} }
+      local suit_map = { 'Spades', 'Hearts', 'Clubs', 'Diamonds' }
+      for _, v in ipairs(G.playing_cards) do
+        if v.base and v.base.suit and SUITS[v.base.suit] then
+          table.insert(SUITS[v.base.suit], v)
+        end
+      end
+      for j = 1, 4 do
+        local suit_cards = SUITS[suit_map[j]]
+        if suit_cards[1] then
+          local view_deck = CardArea(
+            G.ROOM.T.x + 0.2 * G.ROOM.T.w / 2, G.ROOM.T.h,
+            row_w, row_h,
+            { card_limit = #suit_cards, type = 'title', view_deck = true, highlight_limit = 0, card_w = G.CARD_W * card_scale, draw_layers = { 'card' } }
+          )
+          table.insert(deck_tables, {
+            n = G.UIT.R, config = { align = "cm", padding = 0 }, nodes = {
+              { n = G.UIT.O, config = { object = view_deck } },
+            },
+          })
+          for i = 1, #suit_cards do
+            local sc = suit_cards[i]
+            if sc then
+              local greyed = nil
+              if unplayed_only and not ((sc.area and sc.area == G.deck) or (sc.ability and sc.ability.wheel_flipped)) then
+                greyed = true
+              end
+              local copy = copy_card(sc, nil, card_scale)
+              copy.greyed = greyed
+              copy.T.x = view_deck.T.x + view_deck.T.w / 2
+              copy.T.y = view_deck.T.y
+              copy:hard_set_T()
+              view_deck:emplace(copy)
+            end
+          end
+        end
+      end
+
+      local flip_col = G.C.WHITE
+      local suit_tallies = { Spades = 0, Hearts = 0, Clubs = 0, Diamonds = 0 }
+      local mod_suit_tallies = { Spades = 0, Hearts = 0, Clubs = 0, Diamonds = 0 }
+      local rank_tallies = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+      local mod_rank_tallies = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+      local rank_name_mapping = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 'J', 'Q', 'K', 'A' }
+      local face_tally, mod_face_tally = 0, 0
+      local num_tally, mod_num_tally = 0, 0
+      local ace_tally, mod_ace_tally = 0, 0
+      local wheel_flipped = 0
+
+      for _, v in ipairs(G.playing_cards) do
+        if (not v.ability or v.ability.name ~= 'Stone Card')
+           and (not unplayed_only or ((v.area and v.area == G.deck) or (v.ability and v.ability.wheel_flipped))) then
+          if v.ability and v.ability.wheel_flipped and unplayed_only then wheel_flipped = wheel_flipped + 1 end
+          suit_tallies[v.base.suit] = (suit_tallies[v.base.suit] or 0) + 1
+          mod_suit_tallies.Spades = (mod_suit_tallies.Spades or 0) + (v:is_suit('Spades') and 1 or 0)
+          mod_suit_tallies.Hearts = (mod_suit_tallies.Hearts or 0) + (v:is_suit('Hearts') and 1 or 0)
+          mod_suit_tallies.Clubs = (mod_suit_tallies.Clubs or 0) + (v:is_suit('Clubs') and 1 or 0)
+          mod_suit_tallies.Diamonds = (mod_suit_tallies.Diamonds or 0) + (v:is_suit('Diamonds') and 1 or 0)
+
+          local card_id = v:get_id()
+          face_tally = face_tally + ((card_id == 11 or card_id == 12 or card_id == 13) and 1 or 0)
+          mod_face_tally = mod_face_tally + (v:is_face() and 1 or 0)
+          if card_id > 1 and card_id < 11 then
+            num_tally = num_tally + 1
+            if not v.debuff then mod_num_tally = mod_num_tally + 1 end
+          end
+          if card_id == 14 then
+            ace_tally = ace_tally + 1
+            if not v.debuff then mod_ace_tally = mod_ace_tally + 1 end
+          end
+          if card_id >= 2 and card_id <= 14 then
+            rank_tallies[card_id - 1] = rank_tallies[card_id - 1] + 1
+            if not v.debuff then mod_rank_tallies[card_id - 1] = mod_rank_tallies[card_id - 1] + 1 end
+          end
+        end
+      end
+
+      local modded = (face_tally ~= mod_face_tally)
+        or (mod_suit_tallies.Spades ~= suit_tallies.Spades)
+        or (mod_suit_tallies.Hearts ~= suit_tallies.Hearts)
+        or (mod_suit_tallies.Clubs ~= suit_tallies.Clubs)
+        or (mod_suit_tallies.Diamonds ~= suit_tallies.Diamonds)
+
+      if wheel_flipped > 0 then flip_col = mix_colours(G.C.FILTER, G.C.WHITE, 0.7) end
+
+      local function make_rank_cell(idx)
+        local mod_delta = mod_rank_tallies[idx] ~= rank_tallies[idx]
+        return {
+          n = G.UIT.R, config = { align = "cm", padding = 0.05 }, nodes = {
+            { n = G.UIT.C, config = { align = "cm", r = 0.1, padding = 0.04, emboss = 0.04, minw = 0.48, colour = G.C.L_BLACK }, nodes = {
+              { n = G.UIT.T, config = { text = rank_name_mapping[idx], colour = G.C.JOKER_GREY, scale = 0.34, shadow = true } },
+            }},
+            { n = G.UIT.C, config = { align = "cr", minw = 0.38 }, nodes = {
+              mod_delta and { n = G.UIT.O, config = { object = DynaText({ string = { { string = '' .. rank_tallies[idx], colour = flip_col }, { string = '' .. mod_rank_tallies[idx], colour = G.C.BLUE } }, colours = { G.C.RED }, scale = 0.38, y_offset = -2, silent = true, shadow = true, pop_in_rate = 10, pop_delay = 4 }) } }
+                or { n = G.UIT.T, config = { text = rank_tallies[idx] or 'NIL', colour = flip_col, scale = 0.42, shadow = true } },
+            }},
+          },
+        }
+      end
+
+      -- Split ranks into 2 compact columns: A..8 (left) and 7..2 (right).
+      local rank_col_left, rank_col_right = {}, {}
+      for i = 13, 7, -1 do rank_col_left[#rank_col_left + 1] = make_rank_cell(i) end
+      for i = 6, 1, -1 do rank_col_right[#rank_col_right + 1] = make_rank_cell(i) end
+
+      local has_footer = modded or wheel_flipped > 0
+      return {
+        n = G.UIT.ROOT, config = { align = "cm", colour = G.C.CLEAR }, nodes = {
+          { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = {} },
+          { n = G.UIT.R, config = { align = "cm" }, nodes = {
+            { n = G.UIT.C, config = { align = "cm", minw = 1.5, minh = 1.8, r = 0.1, colour = G.C.BLACK, emboss = 0.05 }, nodes = {
+              { n = G.UIT.C, config = { align = "cm", padding = 0.08 }, nodes = {
+                { n = G.UIT.R, config = { align = "cm", r = 0.1, colour = G.C.L_BLACK, emboss = 0.05, padding = 0.1 }, nodes = {
+                  { n = G.UIT.R, config = { align = "cm" }, nodes = {
+                    { n = G.UIT.O, config = { object = DynaText({ string = G.GAME.selected_back.loc_name, colours = { G.C.WHITE }, bump = true, rotate = true, shadow = true, scale = 0.56 - string.len(G.GAME.selected_back.loc_name) * 0.01 }) } },
+                  }},
+                  { n = G.UIT.R, config = { align = "cm", r = 0.1, padding = 0.08, minw = 2.4, minh = 0.95, colour = G.C.WHITE, emboss = 0.05 }, nodes = {
+                    { n = G.UIT.O, config = { object = UIBox{
+                      definition = G.GAME.selected_back:generate_UI(nil, 0.7, 0.48, G.GAME.challenge),
+                      config = { offset = { x = 0, y = 0 } },
+                    }}},
+                  }},
+                }},
+                { n = G.UIT.R, config = { align = "cm", r = 0.1, outline_colour = G.C.L_BLACK, line_emboss = 0.05, outline = 1.5 }, nodes = {
+                  { n = G.UIT.R, config = { align = "cm", minh = 0.05, padding = 0.05 }, nodes = {
+                    { n = G.UIT.O, config = { object = DynaText({ string = { { string = localize('k_base_cards'), colour = G.C.RED }, modded and { string = localize('k_effective'), colour = G.C.BLUE } or nil }, colours = { G.C.RED }, silent = true, scale = 0.36, pop_in_rate = 10, pop_delay = 4 }) } },
+                  }},
+                  { n = G.UIT.R, config = { align = "cm", minh = 0.05, padding = 0.08 }, nodes = {
+                    tally_sprite({ x = 1, y = 0 }, { { string = '' .. ace_tally, colour = flip_col }, { string = '' .. mod_ace_tally, colour = G.C.BLUE } }, { localize('k_aces') }),
+                    tally_sprite({ x = 2, y = 0 }, { { string = '' .. face_tally, colour = flip_col }, { string = '' .. mod_face_tally, colour = G.C.BLUE } }, { localize('k_face_cards') }),
+                    tally_sprite({ x = 3, y = 0 }, { { string = '' .. num_tally, colour = flip_col }, { string = '' .. mod_num_tally, colour = G.C.BLUE } }, { localize('k_numbered_cards') }),
+                  }},
+                  { n = G.UIT.R, config = { align = "cm", minh = 0.05, padding = 0.08 }, nodes = {
+                    tally_sprite({ x = 3, y = 1 }, { { string = '' .. suit_tallies.Spades, colour = flip_col }, { string = '' .. mod_suit_tallies.Spades, colour = G.C.BLUE } }, { localize('Spades', 'suits_plural') }),
+                    tally_sprite({ x = 0, y = 1 }, { { string = '' .. suit_tallies.Hearts, colour = flip_col }, { string = '' .. mod_suit_tallies.Hearts, colour = G.C.BLUE } }, { localize('Hearts', 'suits_plural') }),
+                  }},
+                  { n = G.UIT.R, config = { align = "cm", minh = 0.05, padding = 0.08 }, nodes = {
+                    tally_sprite({ x = 2, y = 1 }, { { string = '' .. suit_tallies.Clubs, colour = flip_col }, { string = '' .. mod_suit_tallies.Clubs, colour = G.C.BLUE } }, { localize('Clubs', 'suits_plural') }),
+                    tally_sprite({ x = 1, y = 1 }, { { string = '' .. suit_tallies.Diamonds, colour = flip_col }, { string = '' .. mod_suit_tallies.Diamonds, colour = G.C.BLUE } }, { localize('Diamonds', 'suits_plural') }),
+                  }},
+                }},
+              }},
+              { n = G.UIT.C, config = { align = "cm", padding = 0.04 }, nodes = rank_col_left },
+              { n = G.UIT.C, config = { align = "cm", padding = 0.04 }, nodes = rank_col_right },
+              { n = G.UIT.B, config = { w = 0.08, h = 0.08 } },
+            }},
+            { n = G.UIT.B, config = { w = 0.16, h = 0.08 } },
+            { n = G.UIT.C, config = { align = "cm", padding = 0.08, r = 0.1, colour = G.C.BLACK, emboss = 0.05 }, nodes = deck_tables },
+          }},
+          { n = G.UIT.R, config = { align = "cm", minh = has_footer and 0.45 or 0.05, padding = has_footer and 0.04 or 0 }, nodes = {
+            modded and { n = G.UIT.R, config = { align = "cm" }, nodes = {
+              { n = G.UIT.C, config = { padding = 0.2, r = 0.1, colour = mix_colours(G.C.BLUE, G.C.WHITE, 0.7) }, nodes = {} },
+              { n = G.UIT.T, config = { text = ' ' .. localize('ph_deck_preview_effective'), colour = G.C.WHITE, scale = 0.28 } },
+            }} or nil,
+            wheel_flipped > 0 and { n = G.UIT.R, config = { align = "cm" }, nodes = {
+              { n = G.UIT.C, config = { padding = 0.2, r = 0.1, colour = flip_col }, nodes = {} },
+              { n = G.UIT.T, config = { text = ' ' .. (wheel_flipped > 1
+                and localize{ type = 'variable', key = 'deck_preview_wheel_plural', vars = { wheel_flipped } }
+                or localize{ type = 'variable', key = 'deck_preview_wheel_singular', vars = { wheel_flipped } }), colour = G.C.WHITE, scale = 0.28 } },
+            }} or nil,
+          }},
+        },
+      }
     end
   end
 
