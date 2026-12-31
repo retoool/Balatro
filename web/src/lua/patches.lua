@@ -75,6 +75,11 @@ do
     end
   end
 
+  local MOBILE_CARD_SIZE_MULT = 1.07
+  local MOBILE_CARD_VISUAL_SCALE = 1.04
+  local DESKTOP_CARD_VISUAL_SCALE = 0.95
+  local bypass_pin_guard = false
+
   local function is_mobile_mode()
     if ATB_IS_MOBILE and ATB_IS_MOBILE() then return true end
     local w = (G and G.__atb_win_w) or 0
@@ -82,13 +87,190 @@ do
     return h <= 520 and (w / math.max(1, h)) > 1.80
   end
 
-  -- Extend Card.click_timeout on mobile so slower thumb taps while reading cards still register.
+  local function sync_cards_scale(scale)
+    if not G then return end
+    local seen = {}
+    local function apply_list(list)
+      if type(list) ~= 'table' then return end
+      for i = 1, #list do
+        local c = list[i]
+        if c and not seen[c] and c.T then
+          seen[c] = true
+          c.T.scale = scale
+          if c.VT then c.VT.scale = scale end
+        end
+      end
+    end
+    apply_list(G.playing_cards)
+    if G.jokers then apply_list(G.jokers.cards) end
+    if G.consumeables then apply_list(G.consumeables.cards) end
+    if G.hand then apply_list(G.hand.cards) end
+    if G.play then apply_list(G.play.cards) end
+  end
+
+  -- Mobile tooltip lifecycle: tap to pin hands-free so the player's finger never covers the tooltip.
+  function ATB_CLEAR_PINNED_TOOLTIP(except_card)
+    if not G or not G.__atb_pinned_card then return end
+    local prev = G.__atb_pinned_card
+    if prev == except_card then return end
+    G.__atb_pinned_card = nil
+    bypass_pin_guard = true
+    if not prev.REMOVED and type(prev.stop_hover) == 'function' then
+      pcall(prev.stop_hover, prev)
+    end
+    bypass_pin_guard = false
+  end
+
+  function ATB_PIN_CARD_TOOLTIP(card)
+    if not is_mobile_mode() or not card or card.REMOVED then return end
+    if card.facing ~= 'front' or card.no_ui then return end
+    if G and (card.area == G.deck or card.area == G.discard or G.debug_tooltip_toggle) then return end
+
+    ATB_CLEAR_PINNED_TOOLTIP(card)
+    G.__atb_pinned_card = card
+
+    if not (card.children and card.children.h_popup) and Node and type(Node.hover) == 'function' then
+      pcall(function()
+        if card.generate_UIBox_ability_table then
+          card.ability_UIBox_table = card:generate_UIBox_ability_table()
+        end
+        if G and G.UIDEF and G.UIDEF.card_h_popup then
+          card.config.h_popup = G.UIDEF.card_h_popup(card)
+        end
+        if card.align_h_popup then
+          card.config.h_popup_config = card:align_h_popup()
+        end
+        Node.hover(card)
+      end)
+    end
+  end
+
+  -- Enlarge cards slightly and extend Card.click_timeout on mobile for easier reading and tapping.
   if Card and type(Card.init) == 'function' then
     local raw_card_init = Card.init
-    function Card:init(...)
-      local ret = raw_card_init(self, ...)
+    function Card:init(X, Y, W, H, card, center, params)
+      if is_mobile_mode() and W and H and G and G.CARD_W and G.CARD_H
+         and math.abs(W - G.CARD_W) < 0.05 and math.abs(H - G.CARD_H) < 0.05 then
+        W = W * MOBILE_CARD_SIZE_MULT
+        H = H * MOBILE_CARD_SIZE_MULT
+      end
+      local ret = raw_card_init(self, X, Y, W, H, card, center, params)
       if is_mobile_mode() then
         self.click_timeout = 0.6
+        self.T.scale = MOBILE_CARD_VISUAL_SCALE
+        if self.VT then self.VT.scale = self.T.scale end
+      end
+      return ret
+    end
+  end
+
+  -- Place mobile tooltips away from the player's finger and screen edges.
+  if Card and type(Card.align_h_popup) == 'function' then
+    local raw_align_h_popup = Card.align_h_popup
+    function Card:align_h_popup()
+      if not is_mobile_mode() then
+        return raw_align_h_popup(self)
+      end
+      local area = self.area
+      local area_type = area and area.config and area.config.type
+      local popup_direction, ox, oy = 'tm', 0, -0.45
+
+      if (self.children and self.children.buy_button)
+         or area_type == 'shop'
+         or (G and area == G.pack_cards)
+         or (area and area.config and area.config.view_deck) then
+        if self.T and self.T.x < 7.5 then
+          popup_direction, ox, oy = 'cr', 0.25, 0
+        else
+          popup_direction, ox, oy = 'cl', -0.25, 0
+        end
+      elseif G and area == G.hand then
+        popup_direction, ox, oy = 'tm', 0, -0.68
+      elseif (G and (area == G.jokers or area == G.consumeables))
+             or (self.T and G and G.CARD_H and self.T.y < G.CARD_H * 0.8) then
+        if (G and area == G.consumeables) or (self.T and G and G.TILE_W and self.T.x > G.TILE_W * 0.55) then
+          popup_direction, ox, oy = 'cl', -0.25, 0.25
+        else
+          popup_direction, ox, oy = 'bm', 0, 0.35
+        end
+      end
+
+      return {
+        major = (self.children and self.children.focused_ui) or self,
+        parent = self,
+        xy_bond = 'Strong',
+        r_bond = 'Weak',
+        wh_bond = 'Weak',
+        offset = { x = ox, y = oy },
+        type = popup_direction,
+      }
+    end
+  end
+
+  if Card and type(Card.highlight) == 'function' then
+    local raw_card_highlight = Card.highlight
+    function Card:highlight(is_highlighted)
+      local ret = raw_card_highlight(self, is_highlighted)
+      if is_mobile_mode() then
+        if is_highlighted then
+          ATB_PIN_CARD_TOOLTIP(self)
+        elseif G and G.__atb_pinned_card == self then
+          ATB_CLEAR_PINNED_TOOLTIP()
+        end
+      end
+      return ret
+    end
+  end
+
+  if Card and type(Card.click) == 'function' then
+    local raw_card_click = Card.click
+    function Card:click()
+      local ret = raw_card_click(self)
+      if is_mobile_mode() and G and self.facing == 'front'
+         and self.area ~= G.hand and self.area ~= G.deck and self.area ~= G.discard
+         and not self.highlighted then
+        if G.__atb_pinned_card == self then
+          ATB_CLEAR_PINNED_TOOLTIP()
+        else
+          ATB_PIN_CARD_TOOLTIP(self)
+        end
+      end
+      return ret
+    end
+  end
+
+  if Card and type(Card.stop_hover) == 'function' then
+    local raw_card_stop_hover = Card.stop_hover
+    function Card:stop_hover()
+      if not bypass_pin_guard and is_mobile_mode() and G and G.__atb_pinned_card == self
+         and not self.REMOVED and not G.OVERLAY_MENU
+         and (self.highlighted or (self.area ~= G.hand and self.area ~= G.deck and self.area ~= G.discard)) then
+        return
+      end
+      if G and G.__atb_pinned_card == self then
+        G.__atb_pinned_card = nil
+      end
+      return raw_card_stop_hover(self)
+    end
+  end
+
+  if Card and type(Card.remove) == 'function' then
+    local raw_card_remove = Card.remove
+    function Card:remove()
+      if G and G.__atb_pinned_card == self then
+        ATB_CLEAR_PINNED_TOOLTIP()
+      end
+      return raw_card_remove(self)
+    end
+  end
+
+  if Controller and type(Controller.L_cursor_press) == 'function' then
+    local raw_L_press = Controller.L_cursor_press
+    function Controller:L_cursor_press(x, y)
+      local ret = raw_L_press(self, x, y)
+      if is_mobile_mode() and G and G.__atb_pinned_card
+         and self.cursor_down and self.cursor_down.target ~= G.__atb_pinned_card then
+        ATB_CLEAR_PINNED_TOOLTIP()
       end
       return ret
     end
@@ -312,6 +494,7 @@ do
     if G.CANVAS and G.CANVAS.setFilter then G.CANVAS:setFilter('linear', 'linear') end
 
     ATB_APPLY_MOBILE_LAYOUT()
+    sync_cards_scale(is_mobile_mode() and MOBILE_CARD_VISUAL_SCALE or DESKTOP_CARD_VISUAL_SCALE)
   end
 
   if type(set_screen_positions) == 'function' then
@@ -339,6 +522,7 @@ function ATB_SET_MOBILE_UI(v)
 end
 
 function ATB_UNHIGHLIGHT_HAND()
+  if ATB_CLEAR_PINNED_TOOLTIP then ATB_CLEAR_PINNED_TOOLTIP() end
   if G and G.CONTROLLER and G.CONTROLLER.queue_R_cursor_press then
     pcall(G.CONTROLLER.queue_R_cursor_press, G.CONTROLLER, 0, 0)
   end
