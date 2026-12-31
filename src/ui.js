@@ -100,9 +100,13 @@
     return e;
   }
 
+  function mountRoot() {
+    return document.getElementById('stage') || document.body;
+  }
+
   function toast(msg) {
     const t = el('div', { class: 'atb-toast', text: msg });
-    document.body.appendChild(t);
+    mountRoot().appendChild(t);
     setTimeout(() => t.classList.add('show'), 10);
     setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 2600);
   }
@@ -240,7 +244,7 @@
       tools,
       mk('⋯', '', () => { bar.classList.toggle('open'); }),
     ]);
-    document.body.appendChild(bar); document.body.appendChild(file);
+    mountRoot().appendChild(bar); document.body.appendChild(file);
     return bar;
   }
 
@@ -286,7 +290,18 @@
     const d = document;
     if (d.fullscreenElement || d.webkitFullscreenElement) { (d.exitFullscreen || d.webkitExitFullscreen).call(d); return; }
     const fn = target.requestFullscreen || target.webkitRequestFullscreen;
-    if (fn) { try { const p = fn.call(target); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ } }
+    if (fn) {
+      try {
+        const p = fn.call(target);
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            if (root.ATBFoldable && typeof root.ATBFoldable.setOrientationLock === 'function') {
+              root.ATBFoldable.setOrientationLock(root.ATBFoldable.state.orientationLock);
+            }
+          }).catch(() => {});
+        }
+      } catch (e) { /* ignore */ }
+    }
   }
 
   function orientationHint() {
@@ -312,7 +327,7 @@
         el('button', { text: T('reload'), on: { click: () => location.reload() } }),
       ]),
     ]);
-    document.body.appendChild(m);
+    mountRoot().appendChild(m);
   }
 
   ATB.ui = { buildChrome, buildTabletopDeck, orientationHint, errorOverlay, banner, exportSave, importSave, toast, T };

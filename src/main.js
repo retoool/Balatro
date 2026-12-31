@@ -121,8 +121,13 @@
 
     /* Size the canvas to its container; Balatro letterboxes internally in love.resize. */
     fit(notify) {
-      const r = this.container.getBoundingClientRect();
-      const w = Math.max(100, Math.floor(r.width)), h = Math.max(100, Math.floor(r.height));
+      let rawW = this.container.clientWidth;
+      let rawH = this.container.clientHeight;
+      if (!rawW || !rawH) {
+        const r = this.container.getBoundingClientRect();
+        rawW = r.width; rawH = r.height;
+      }
+      const w = Math.max(100, Math.floor(rawW)), h = Math.max(100, Math.floor(rawH));
       const dprCap = (root.ATBFoldable && root.ATBFoldable.state) ? root.ATBFoldable.state.dprCap : 2;
       // headless verification renders at half resolution: software GL is the bottleneck there, the pixel-ratio check does not care
       const dpr = this.verifyScale || Math.min(root.devicePixelRatio || 1, dprCap);
@@ -319,6 +324,12 @@
     /* ---------------------------------------------------------------- input */
     _pos(e) {
       const r = this.canvas.getBoundingClientRect();
+      const rotated = !!(root.ATBFoldable && root.ATBFoldable.state && root.ATBFoldable.state.cssRotatedLandscape);
+      if (rotated) {
+        const x = (e.clientY - r.top) * (this.gfx.cssW / Math.max(1, r.height));
+        const y = (r.right - e.clientX) * (this.gfx.cssH / Math.max(1, r.width));
+        return [x, y];
+      }
       return [e.clientX - r.left, e.clientY - r.top];
     }
 

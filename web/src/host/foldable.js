@@ -176,6 +176,13 @@
       && minDim < 520
     );
 
+    const cssRotatedLandscape = !!(
+      !env.isNativeAndroid
+      && ratio < 0.85
+      && prefs.orientationLock !== 'portrait'
+      && (autoLandscapeRecommended || prefs.orientationLock === 'landscape')
+    );
+
     const mobileLayout = prefs.mobileLayoutMode === 'on'
       ? true
       : (prefs.mobileLayoutMode === 'off'
@@ -191,6 +198,7 @@
       isHuawei,
       isFoldableDevice,
       autoLandscapeRecommended,
+      cssRotatedLandscape,
       manufacturer,
       model,
       width: w,
@@ -212,6 +220,7 @@
 
   function shouldShowRotateHint(st) {
     const s = st || currentState || computeState();
+    if (s.cssRotatedLandscape) return false;
     return !!(
       s.autoLandscapeRecommended
       && s.orientationLock !== 'portrait'
@@ -291,6 +300,7 @@
       docEl.dataset.hinge = st.hingeOrientation;
       docEl.dataset.mobile = st.isMobile ? '1' : '0';
       docEl.dataset.mobileLayout = st.mobileLayout ? '1' : '0';
+      docEl.dataset.cssRotate = st.cssRotatedLandscape ? '1' : '0';
       docEl.dataset.huawei = st.isHuawei ? '1' : '0';
       docEl.dataset.foldable = st.isFoldableDevice ? '1' : '0';
 

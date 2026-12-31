@@ -33,11 +33,11 @@
   #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: #cbd5e1; font-size: 15px; letter-spacing: .08em; background: #000; z-index: 5; transition: opacity .4s; }
   #loading.done { opacity: 0; pointer-events: none; }
   .atb-bar {
-    position: fixed;
+    position: absolute;
     top: max(6px, var(--atb-safe-top, 0px), env(safe-area-inset-top));
     right: max(6px, var(--atb-safe-right, 0px), env(safe-area-inset-right));
     display: flex; gap: 4px; align-items: center; z-index: 10; opacity: .28; transition: opacity .2s;
-    max-width: calc(100vw - 12px);
+    max-width: calc(100% - 12px);
   }
   .atb-bar:hover, .atb-bar:focus-within, .atb-bar.open { opacity: 1; }
   .atb-tools { display: none; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
@@ -45,9 +45,9 @@
   .atb-btn { min-width: 44px; min-height: 44px; padding: 0 10px; border: 1px solid #fff3; border-radius: 8px; background: #111827cc; color: #e2e8f0; font-size: 16px; cursor: pointer; }
   .atb-btn:hover { background: #1f2937; }
   .atb-btn.active { border-color: #38bdf8; background: #0c4a6ecc; color: #e0f2fe; }
-  .atb-toast { position: fixed; left: 50%; bottom: max(8%, calc(var(--atb-safe-bottom, 0px) + 12px)); transform: translate(-50%, 20px); background: #111827ee; color: #f8fafc; padding: 10px 16px; border-radius: 10px; opacity: 0; transition: all .35s; z-index: 30; font-size: 14px; max-width: 86vw; text-align: center; }
+  .atb-toast { position: absolute; left: 50%; bottom: max(8%, calc(var(--atb-safe-bottom, 0px) + 12px)); transform: translate(-50%, 20px); background: #111827ee; color: #f8fafc; padding: 10px 16px; border-radius: 10px; opacity: 0; transition: all .35s; z-index: 30; font-size: 14px; max-width: 86%; text-align: center; }
   .atb-toast.show { opacity: 1; transform: translate(-50%, 0); }
-  .atb-modal { position: fixed; inset: 0; background: #0009; display: flex; align-items: center; justify-content: center; z-index: 40; }
+  .atb-modal { position: absolute; inset: 0; background: #0009; display: flex; align-items: center; justify-content: center; z-index: 40; }
   .atb-card { background: #0f172a; color: #e2e8f0; border: 1px solid #38bdf855; border-radius: 14px; padding: 20px 22px; max-width: min(92vw, 460px); box-shadow: 0 10px 40px #000a; }
   .atb-card pre { white-space: pre-wrap; font-size: 12px; max-height: 40vh; overflow: auto; background: #020617; padding: 8px; border-radius: 6px; }
   .atb-card a { color: #38bdf8; }
@@ -92,6 +92,38 @@
     min-height: 0;
   }
 
+  /* Automatic CSS landscape rotation on portrait mobile browsers that block orientation.lock() */
+  html[data-css-rotate="1"] #stage {
+    position: fixed;
+    top: 0;
+    left: 100vw;
+    right: auto;
+    bottom: auto;
+    width: 100vh;
+    width: 100dvh;
+    height: 100vw;
+    transform-origin: top left;
+    transform: rotate(90deg);
+    padding:
+      max(var(--atb-safe-right, 0px), env(safe-area-inset-right))
+      max(var(--atb-safe-bottom, 0px), env(safe-area-inset-bottom))
+      max(var(--atb-safe-left, 0px), env(safe-area-inset-left))
+      max(var(--atb-safe-top, 0px), env(safe-area-inset-top));
+  }
+  html[data-css-rotate="1"] .atb-bar {
+    top: max(6px, var(--atb-safe-right, 0px), env(safe-area-inset-right));
+    right: max(6px, var(--atb-safe-bottom, 0px), env(safe-area-inset-bottom));
+    max-width: calc(100% - 12px);
+    opacity: .22;
+  }
+  html[data-css-rotate="1"] .atb-btn {
+    min-width: 36px; min-height: 36px; font-size: 14px; padding: 0 8px;
+  }
+  html[data-css-rotate="1"] .atb-toast {
+    bottom: max(8%, calc(var(--atb-safe-left, 0px) + 12px));
+    max-width: 86%;
+  }
+
   /* Compact top-right menu toggle on short landscape phones (e.g. iPhone 16: 852x393) */
   @media (max-height: 500px) and (orientation: landscape) {
     .atb-bar { opacity: .22; }
@@ -108,7 +140,7 @@
 (function () {
   window.ATB_MOBILE_PAGE = true;
   var bases = ['./', '../'], base = null;
-  var CACHE_VER = '20261231e';
+  var CACHE_VER = '20261231f';
   var isHttp = /^https?:$/i.test(location.protocol || '');
   var mutableScripts = {
     'assets/lua_bundle.js': 1,
