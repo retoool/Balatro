@@ -4,7 +4,7 @@
   'use strict';
 
   const PAGE = 2048;
-  const RASTER_TARGET = 72;     // desired glyph raster size in px (game fonts are huge: 140-200px)
+  const RASTER_TARGET = 96;     // desired glyph raster size in px (crisp on 3x high-DPR phones)
   const MAX_PAGES = 4;
 
   const FAMILIES = {

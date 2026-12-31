@@ -7,7 +7,7 @@
   'use strict';
 
   const PREF_KEY = 'atb_mobile_prefs';
-  const DPR_CHOICES = [1, 1.5, 2];
+  const DPR_CHOICES = [1, 1.5, 2, 3];
   const ORIENT_CHOICES = ['auto', 'landscape', 'portrait'];
   const MOBILE_LAYOUT_CHOICES = ['auto', 'on', 'off'];
   const HUAWEI_FOLD_MODEL_RE = /(mate\s*x|pocket|pura\s*x|\b(tah|tet|pal|alt|icl|grl|vli|bal|lem|ver|tsp|psd)-)/i;
@@ -101,7 +101,8 @@
   const prefs = {
     tabletopEnabled: typeof savedPrefs.tabletopEnabled === 'boolean' ? savedPrefs.tabletopEnabled : true,
     orientationLock: ORIENT_CHOICES.includes(savedPrefs.orientationLock) ? savedPrefs.orientationLock : 'auto',
-    dprCap: DPR_CHOICES.includes(savedPrefs.dprCap) ? savedPrefs.dprCap : (baseEnv.isMobile ? 1.5 : 2),
+    dprUserSet: savedPrefs.dprUserSet === true,
+    dprCap: (savedPrefs.dprUserSet === true && DPR_CHOICES.includes(savedPrefs.dprCap)) ? savedPrefs.dprCap : 3,
     mobileBigText: typeof savedPrefs.mobileBigText === 'boolean' ? savedPrefs.mobileBigText : baseEnv.isMobile,
     mobileLayoutMode: MOBILE_LAYOUT_CHOICES.includes(savedPrefs.mobileLayoutMode)
       ? savedPrefs.mobileLayoutMode
@@ -348,6 +349,7 @@
   function cycleDprCap() {
     const idx = DPR_CHOICES.indexOf(prefs.dprCap);
     prefs.dprCap = DPR_CHOICES[(idx + 1) % DPR_CHOICES.length];
+    prefs.dprUserSet = true;
     writePrefStorage(prefs);
     return applyLayout(true);
   }

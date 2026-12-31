@@ -172,38 +172,9 @@
   function buildChrome(rt, restart) {
     root.ATB_ON_NATIVE_IMPORT = (jsonText) => importSave(rt, String(jsonText || ''), restart);
 
-    const file = el('input', { type: 'file', accept: '.json,application/json', style: 'display:none', on: { change: (e) => {
-      const f = e.target.files && e.target.files[0]; if (!f) return;
-      const r = new FileReader(); r.onload = () => importSave(rt, String(r.result), restart); r.readAsText(f); e.target.value = '';
-    } } });
     const mk = (label, title, fn) => el('button', { class: 'atb-btn', text: label, title, 'aria-label': title, on: { click: fn } });
 
-    const orientLabel = () => {
-      const m = root.ATBFoldable ? root.ATBFoldable.state.orientationLock : 'auto';
-      return T('orient_' + m);
-    };
-    const orientBtn = mk('↻', orientLabel(), () => {
-      if (!root.ATBFoldable) return;
-      const st = root.ATBFoldable.cycleOrientationLock();
-      orientBtn.title = T('orient_' + st.orientationLock);
-      orientBtn.setAttribute('aria-label', orientBtn.title);
-      toast(orientBtn.title);
-    });
-    const bigTextBtn = mk('A+', T('bigtext'), () => {
-      if (!root.ATBFoldable) return;
-      const st = root.ATBFoldable.toggleMobileBigText();
-      rt.setMobileUI(st.mobileBigText);
-      bigTextBtn.classList.toggle('active', st.mobileBigText);
-      toast(T(st.mobileBigText ? 'bigtext_on' : 'bigtext_off'));
-    });
-    const mobileLayoutBtn = mk('📱', T('mobile_layout'), () => {
-      if (!root.ATBFoldable || typeof root.ATBFoldable.toggleMobileLayout !== 'function') return;
-      const st = root.ATBFoldable.toggleMobileLayout();
-      if (typeof rt.applyMobileLayout === 'function') rt.applyMobileLayout();
-      mobileLayoutBtn.classList.toggle('active', !!st.mobileLayout);
-      toast(T(st.mobileLayout ? 'mobile_layout_on' : 'mobile_layout_off'));
-    });
-    const dprBtn = mk('⚡', T('dpr'), () => {
+    const dprBtn = mk('3×', T('dpr'), () => {
       if (!root.ATBFoldable) return;
       const st = root.ATBFoldable.cycleDprCap();
       rt.fit(true);
@@ -213,12 +184,7 @@
 
     const syncButtons = () => {
       if (!root.ATBFoldable) return;
-      const st = root.ATBFoldable.state;
-      orientBtn.title = T('orient_' + st.orientationLock);
-      orientBtn.setAttribute('aria-label', orientBtn.title);
-      bigTextBtn.classList.toggle('active', !!st.mobileBigText);
-      mobileLayoutBtn.classList.toggle('active', !!st.mobileLayout);
-      dprBtn.textContent = st.dprCap + '×';
+      dprBtn.textContent = root.ATBFoldable.state.dprCap + '×';
     };
     syncButtons();
     if (root.ATBFoldable) root.ATBFoldable.onChange(syncButtons);
@@ -227,27 +193,14 @@
     fsBtn.setAttribute('data-atb-fs-btn', '1');
 
     const tools = el('div', { class: 'atb-tools' }, [
-      mk('⏸', T('pause'), () => rt.pressEscape()),
-      mk('✕', T('unhighlight'), () => rt.unhighlightHand()),
-      orientBtn,
-      bigTextBtn,
-      mobileLayoutBtn,
       dprBtn,
       fsBtn,
-      mk('⬇', T('exp'), () => exportSave(rt)),
-      mk('⬆', T('imp'), () => {
-        if (root.BalatroNative && typeof root.BalatroNative.requestImportSave === 'function') {
-          root.BalatroNative.requestImportSave();
-        } else {
-          file.click();
-        }
-      }),
     ]);
     const bar = el('div', { class: 'atb-bar' }, [
       tools,
       mk('⋯', '', () => { bar.classList.toggle('open'); }),
     ]);
-    mountRoot().appendChild(bar); document.body.appendChild(file);
+    mountRoot().appendChild(bar);
     setupAutoFullscreen(rt);
     return bar;
   }
