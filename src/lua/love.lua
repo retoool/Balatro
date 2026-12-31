@@ -301,7 +301,7 @@ function gfx.newQuad(x, y, w, h, sw, sh)
   return setmetatable({x = x, y = y, w = w, h = h, sw = sw, sh = sh}, Quad)
 end
 
--- Canvas (the game's one render target is drawn straight to the screen) ------
+-- Canvas (offscreen FBO so Balatro's final CRT.fs color grading runs) ----------
 local Canvas = {}
 Canvas.__index = Canvas
 function Canvas:getPixelHeight() return self.h end
@@ -310,9 +310,19 @@ function Canvas:getWidth() return self.w end
 function Canvas:getHeight() return self.h end
 function Canvas:getDimensions() return self.w, self.h end
 function Canvas:setFilter() end
+function Canvas:release()
+  if self.id and self.id ~= 0 and J.releaseCanvas then J.releaseCanvas(self.id) end
+  self.id = 0
+end
 function Canvas:type() return 'Canvas' end
-function gfx.newCanvas(w, h) return setmetatable({w = w, h = h, is_canvas = true}, Canvas) end
-function gfx.setCanvas() end
+function gfx.newCanvas(w, h)
+  local id = (J.createCanvas and J.createCanvas(w, h)) or 0
+  return setmetatable({w = w, h = h, dpi = 1, id = id, is_canvas = true}, Canvas)
+end
+function gfx.setCanvas(c)
+  if type(c) == 'table' and not c.is_canvas then c = c[1] end
+  if J.setCanvas then J.setCanvas((c and c.id) or 0) end
+end
 
 -- Shaders (emulated per name in JS) --------------------------------------------
 local Shader = {}
@@ -412,7 +422,18 @@ function gfx.draw(d, q, x, y, r, sx, sy, ox, oy)
       color[1], color[2], color[3], color[4])
     return
   end
-  if d.is_canvas then return end
+  if d.is_canvas then
+    if not d.id or d.id == 0 then return end
+    local qx, qy, qw, qh
+    if getmetatable(q) == Quad then
+      qx, qy, qw, qh = q.x, q.y, q.w, q.h
+    else
+      x, y, r, sx, sy, ox, oy = q, x, y, r, sx, sy, ox
+      qx, qy, qw, qh = 0, 0, d.w, d.h
+    end
+    J.drawImage(d.id, 1, qx, qy, qw, qh, x or 0, y or 0, r or 0, sx or 1, sy or sx or 1, ox or 0, oy or 0)
+    return
+  end
   local qx, qy, qw, qh
   if getmetatable(q) == Quad then
     qx, qy, qw, qh = q.x, q.y, q.w, q.h

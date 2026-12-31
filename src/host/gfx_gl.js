@@ -78,6 +78,7 @@ vec4 effect(vec4 colour, Image tex, vec2 uv, vec2 sc) { return Texel(tex, uv) * 
       this.buf = new Float32Array(MAX_VERTS * STRIDE);
       this.n = 0;                      // vertices queued
       this.curTex = null;
+      this.activeCanvas = null;
       this.textures = [null];          // handle -> {tex, w, h}
       this.programs = {};              // name -> program record
       this.defaultProg = null;
@@ -160,12 +161,17 @@ vec4 effect(vec4 colour, Image tex, vec2 uv, vec2 sc) { return Texel(tex, uv) * 
       return rec || this.defaultProg;
     }
 
+    _vpW() { return this.activeCanvas ? this.activeCanvas.cssW : this.cssW; }
+    _vpH() { return this.activeCanvas ? this.activeCanvas.cssH : this.cssH; }
+    _pxW() { return this.activeCanvas ? this.activeCanvas.w : this.canvas.width; }
+    _pxH() { return this.activeCanvas ? this.activeCanvas.h : this.canvas.height; }
+
     _useProgram(rec) {
       const gl = this.gl;
       this.prog = rec;
       gl.useProgram(rec.p);
-      gl.uniform2f(rec.viewportLoc, this.cssW, this.cssH);
-      if (rec.screenLoc) gl.uniform4f(rec.screenLoc, this.canvas.width, this.canvas.height, 1, 0);
+      gl.uniform2f(rec.viewportLoc, this._vpW(), this._vpH());
+      if (rec.screenLoc) gl.uniform4f(rec.screenLoc, this._pxW(), this._pxH(), 1, 0);
       const t = rec.uniforms.MainTex; if (t) gl.uniform1i(t.loc, 0);
     }
 
@@ -237,13 +243,78 @@ vec4 effect(vec4 colour, Image tex, vec2 uv, vec2 sc) { return Texel(tex, uv) * 
       this.curTex = rec;
     }
 
+    /* Offscreen render target (WebGL2 FBO) so Balatro's final CRT.fs color-grading pass runs. */
+    createCanvas(cssW, cssH) {
+      this.flush();
+      const gl = this.gl;
+      const cw = Math.max(1, cssW || this.cssW);
+      const ch = Math.max(1, cssH || this.cssH);
+      const pxW = Math.max(1, Math.round(cw * this.dpr));
+      const pxH = Math.max(1, Math.round(ch * this.dpr));
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, pxW, pxH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      this._texParams(gl.LINEAR);
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.activeCanvas ? this.activeCanvas.fbo : null);
+      this.curTex = null;
+      if (!complete) {
+        gl.deleteFramebuffer(fbo);
+        gl.deleteTexture(tex);
+        return 0;
+      }
+      this.textures.push({ tex, w: pxW, h: pxH, cssW: cw, cssH: ch, fbo, isCanvas: true });
+      return this.textures.length - 1;
+    }
+
+    setCanvas(id) {
+      this.flush();
+      const gl = this.gl;
+      const rec = id ? this.textures[id] : null;
+      if (rec && rec.fbo) {
+        // Avoid WebGL2 texture-FBO feedback loop if this canvas texture is currently bound.
+        if (this.curTex === rec) {
+          gl.bindTexture(gl.TEXTURE_2D, this.white.tex);
+          this.curTex = this.white;
+        }
+        this.activeCanvas = rec;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, rec.fbo);
+        gl.viewport(0, 0, rec.w, rec.h);
+      } else {
+        this.activeCanvas = null;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      }
+      if (this.prog) {
+        gl.uniform2f(this.prog.viewportLoc, this._vpW(), this._vpH());
+        if (this.prog.screenLoc) gl.uniform4f(this.prog.screenLoc, this._pxW(), this._pxH(), 1, 0);
+      }
+    }
+
+    releaseCanvas(id) {
+      const rec = id ? this.textures[id] : null;
+      if (!rec || !rec.isCanvas) return;
+      const gl = this.gl;
+      if (this.activeCanvas === rec) this.setCanvas(0);
+      if (this.curTex === rec) {
+        gl.bindTexture(gl.TEXTURE_2D, this.white.tex);
+        this.curTex = this.white;
+      }
+      if (rec.fbo) gl.deleteFramebuffer(rec.fbo);
+      if (rec.tex) gl.deleteTexture(rec.tex);
+      this.textures[id] = null;
+    }
+
     /* ------------------------------------------------------------ frame / viewport */
     resize(cssW, cssH, dpr) {
       this.flush();
       this.cssW = cssW; this.cssH = cssH; this.dpr = dpr;
       const c = this.canvas;
       c.width = Math.max(1, Math.round(cssW * dpr)); c.height = Math.max(1, Math.round(cssH * dpr));
-      this.gl.viewport(0, 0, c.width, c.height);
+      if (!this.activeCanvas) this.gl.viewport(0, 0, c.width, c.height);
       if (this.prog) this._useProgram(this.prog);
     }
 
@@ -378,6 +449,23 @@ vec4 effect(vec4 colour, Image tex, vec2 uv, vec2 sc) { return Texel(tex, uv) * 
       const rec = this.textures[handle];
       if (!rec) return;
       this._bind(rec);
+      if (rec.isCanvas) {
+        // OpenGL FBO origin is bottom-left while screen quad top is y=0 (v=1).
+        const iw = 1 / rec.cssW, ih = 1 / rec.cssH;
+        const u0 = qx * iw, u1 = (qx + qw) * iw;
+        const v0 = 1 - qy * ih, v1 = 1 - (qy + qh) * ih;
+        if (!this.activeCanvas && this.prog && this.prog.name === 'CRT') {
+          // Disable blending so CRT.fs edge mask writes pure black without ghosting stale pixels.
+          this.flush();
+          this.gl.disable(this.gl.BLEND);
+          this._texQuad(u0, v0, u1, v1, qw, qh, x, y, r, sx, sy, ox, oy);
+          this.flush();
+          this.gl.enable(this.gl.BLEND);
+        } else {
+          this._texQuad(u0, v0, u1, v1, qw, qh, x, y, r, sx, sy, ox, oy);
+        }
+        return;
+      }
       const iw = 1 / rec.w, ih = 1 / rec.h;
       const u0 = qx * dpi * iw, v0 = qy * dpi * ih, u1 = (qx + qw) * dpi * iw, v1 = (qy + qh) * dpi * ih;
       this._texQuad(u0, v0, u1, v1, qw, qh, x, y, r, sx, sy, ox, oy);
@@ -397,7 +485,7 @@ vec4 effect(vec4 colour, Image tex, vec2 uv, vec2 sc) { return Texel(tex, uv) * 
       const custom = this.prog.customVertex;
       if (custom) {          // LOVE vertex shaders see raw quad coordinates + the full transform (no CPU batching)
         this.flush();
-        const W = this.cssW, H = this.cssH;
+        const W = this._vpW(), H = this._vpH();
         const ee = e - a * ox - cc * oy, ff = f - b * ox - d * oy;
         this.gl.uniformMatrix4fv(this.prog.xformLoc, false, new Float32Array([a * 2 / W, -b * 2 / H, 0, 0, cc * 2 / W, -d * 2 / H, 0, 0, 0, 0, 1, 0, ee * 2 / W - 1, 1 - ff * 2 / H, 0, 1]));
       }

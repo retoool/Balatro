@@ -108,12 +108,14 @@
 (function () {
   window.ATB_MOBILE_PAGE = true;
   var bases = ['./', '../'], base = null;
-  var CACHE_VER = '20261231b';
+  var CACHE_VER = '20261231c';
   var isHttp = /^https?:$/i.test(location.protocol || '');
   var mutableScripts = {
     'assets/lua_bundle.js': 1,
     'src/host/lua_bridge.js': 1,
     'src/host/core.js': 1,
+    'src/host/gfx_gl.js': 1,
+    'src/host/gfx_2d.js': 1,
     'src/host/foldable.js': 1,
     'src/main.js': 1,
     'src/ui.js': 1

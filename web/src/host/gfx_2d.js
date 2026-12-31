@@ -30,6 +30,9 @@
 
     flush() {}
     addImage(img) { this.images.push(img); return this.images.length - 1; }
+    createCanvas() { return 0; }
+    setCanvas() {}
+    releaseCanvas() {}
 
     _rgba(c, aMul) { return 'rgba(' + Math.round(c[0] * 255) + ',' + Math.round(c[1] * 255) + ',' + Math.round(c[2] * 255) + ',' + (c[3] * (aMul === undefined ? 1 : aMul)) + ')'; }
     setColor(r, g, b, a) { const c = this.color; c[0] = r; c[1] = g; c[2] = b; c[3] = a === undefined ? 1 : a; }

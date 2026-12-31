@@ -148,6 +148,9 @@
       d('circle', (f, x, y, r) => g.circle(f, x, y, r));
       d('polygon', (f, v) => g.polygon(f, v)); d('polyline', (v) => g.polyline(v));
       d('setShader', (n) => g.setShader(n)); d('shaderSend', (n, k, v) => g.shaderSend(n, k, v));
+      d('createCanvas', (w, h) => g.createCanvas(w, h));
+      d('setCanvas', (id) => g.setCanvas(id));
+      d('releaseCanvas', (id) => g.releaseCanvas(id));
       d('drawImage', (h, dpi, qx, qy, qw, qh, x, y, r, sx, sy, ox, oy) => g.drawImage(h, dpi, qx, qy, qw, qh, x, y, r, sx, sy, ox, oy));
       d('drawText', (f, parts, x, y, r, sx, sy, ox, oy, cr, cg, cb, ca) => {
         g.setColor(cr, cg, cb, ca); t.drawText(f, parts, x, y, r, sx, sy, ox, oy);

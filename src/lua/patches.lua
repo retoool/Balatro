@@ -1317,6 +1317,9 @@ do
     }
 
     G.CANV_SCALE = 1
+    if G.CANVAS and type(G.CANVAS.release) == 'function' then
+      pcall(G.CANVAS.release, G.CANVAS)
+    end
     G.CANVAS = love.graphics.newCanvas(w, h, {type = '2d', readable = true})
     if G.CANVAS and G.CANVAS.setFilter then G.CANVAS:setFilter('linear', 'linear') end
 
