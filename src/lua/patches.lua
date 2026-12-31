@@ -269,46 +269,60 @@ do
     end
   end
 
+  local function point_in_box(px, py, obj, pad)
+    local denom = (G and G.TILESCALE and G.TILESIZE) and (G.TILESCALE * G.TILESIZE) or 0
+    local b = obj and (obj.VT or obj.T)
+    if not px or not py or denom <= 0 or not b or not b.w or not b.h or b.w <= 0 or b.h <= 0 then
+      return false
+    end
+    local ox = (obj.container and obj.container ~= obj and obj.container.T and obj.container.T.x) or 0
+    local oy = (obj.container and obj.container ~= obj and obj.container.T and obj.container.T.y) or 0
+    local wx = px / denom - ox
+    local wy = py / denom - oy
+    local p = pad or 0.15
+    return wx >= b.x - p and wx <= b.x + b.w + p and wy >= b.y - p and wy <= b.y + b.h + p
+  end
+
   if Controller and type(Controller.L_cursor_press) == 'function' then
     local raw_L_press = Controller.L_cursor_press
     function Controller:L_cursor_press(x, y)
-      if G then G.__atb_deck_peeked = nil end
+      local px = x or (self.cursor_position and self.cursor_position.x)
+      local py = y or (self.cursor_position and self.cursor_position.y)
 
-      -- On mobile, tapping the dimmed backdrop outside the deck modal closes it immediately.
+      -- On mobile, tapping the dimmed backdrop outside the full deck modal closes it immediately.
       if is_mobile_mode() and G and G.VIEWING_DECK and G.OVERLAY_MENU and G.OVERLAY_MENU.UIRoot
          and G.FUNCS and type(G.FUNCS.exit_overlay_menu) == 'function' then
-        local px = x or (self.cursor_position and self.cursor_position.x)
-        local py = y or (self.cursor_position and self.cursor_position.y)
-        local denom = (G.TILESCALE and G.TILESIZE) and (G.TILESCALE * G.TILESIZE) or 0
         local root = G.OVERLAY_MENU.UIRoot
         local box = root.children and root.children[1]
-        local b = box and (box.VT or box.T)
-        if px and py and denom > 0 and b and b.w and b.h and b.w > 0 and b.h > 0 then
-          local ox = (box.container and box.container ~= box and box.container.T and box.container.T.x) or 0
-          local oy = (box.container and box.container ~= box and box.container.T and box.container.T.y) or 0
-          local wx = px / denom - ox
-          local wy = py / denom - oy
-          local pad = 0.15
-          if wx < b.x - pad or wx > b.x + b.w + pad or wy < b.y - pad or wy > b.y + b.h + pad then
-            ATB_CLEAR_PINNED_TOOLTIP()
-            G.FUNCS.exit_overlay_menu()
-            return
-          end
+        if box and (box.VT or box.T) and not point_in_box(px, py, box, 0.15) then
+          ATB_CLEAR_PINNED_TOOLTIP()
+          G.FUNCS.exit_overlay_menu()
+          return
         end
       end
 
       local ret = raw_L_press(self, x, y)
+      local target = self.cursor_down and self.cursor_down.target
+
+      -- On mobile, tapping outside both the floating deck preview and the deck dismisses the preview.
+      if is_mobile_mode() and G and G.deck_preview and not G.OVERLAY_MENU then
+        local on_deck = (target == G.deck) or (target and target.area == G.deck) or point_in_box(px, py, G.deck, 0.2)
+        local on_preview = point_in_box(px, py, G.deck_preview, 0.15)
+        if not on_deck and not on_preview and G.FUNCS and type(G.FUNCS.atb_close_deck_preview) == 'function' then
+          G.FUNCS.atb_close_deck_preview()
+        end
+      end
+
       if is_mobile_mode() and G and G.__atb_pinned_card
-         and self.cursor_down and self.cursor_down.target ~= G.__atb_pinned_card then
+         and target ~= G.__atb_pinned_card then
         ATB_CLEAR_PINNED_TOOLTIP()
       end
       return ret
     end
   end
 
-  -- Mobile deck peek: require a short press-and-hold (>= 0.25s) instead of desktop hover,
-  -- display the preview centered in the clear middle play zone away from the finger,
-  -- and dismiss cleanly on release without accidentally opening the full deck modal.
+  -- Mobile deck preview: suppress desktop cursor-hover popup so a single tap toggles the summary
+  -- hands-free; inside the summary popup the user can tap "详细视图" to open the full deck modal.
   if Game and type(Game.update_selecting_hand) == 'function' then
     local raw_update_selecting_hand = Game.update_selecting_hand
     function Game:update_selecting_hand(dt)
@@ -319,64 +333,103 @@ do
       local top_card = self.deck and self.deck.cards and self.deck.cards[1]
       local card_collide = top_card and top_card.states and top_card.states.collide
       local saved_collide = card_collide and card_collide.is
-      local deck_collide = self.deck and self.deck.states and self.deck.states.collide and self.deck.states.collide.is
-      local holding_deck = (G and G.CONTROLLER and G.CONTROLLER.is_cursor_down)
-        and not (G and G.OVERLAY_MENU)
-        and (saved_collide or deck_collide)
-
-      -- Suppress desktop cursor-hover preview so a quick tap never flashes or gets stuck.
       if card_collide then card_collide.is = false end
       local ok, ret = pcall(raw_update_selecting_hand, self, dt)
       if card_collide then card_collide.is = saved_collide end
       if not ok then error(ret) end
 
-      if holding_deck then
-        self.__atb_deck_hold = (self.__atb_deck_hold or 0) + math.max(0, dt or 0.016)
-        if self.__atb_deck_hold >= 0.25 and not self.deck_preview and self.UIDEF and self.UIDEF.deck_preview then
-          G.__atb_deck_peeked = true
-          ATB_CLEAR_PINNED_TOOLTIP()
-          if self.buttons then self.buttons.states.visible = false end
-          local unit_px = (G.TILESIZE and G.TILESCALE) and (G.TILESIZE * G.TILESCALE) or 1
-          local vis_w = (G.__atb_win_w or 0) / math.max(1, unit_px)
-          local wide_mobile = vis_w > 22.8
-          self.deck_preview = UIBox{
-            definition = self.UIDEF.deck_preview(),
-            config = {
-              align = 'cm',
-              offset = { x = wide_mobile and 1.6 or 0, y = -1.2 },
-              major = G.ROOM_ATTACH,
-              bond = 'Weak',
-            },
-          }
-        end
-      else
-        self.__atb_deck_hold = 0
-        if self.deck_preview then
-          if type(self.deck_preview.remove) == 'function' then
-            pcall(self.deck_preview.remove, self.deck_preview)
-          end
-          self.deck_preview = nil
-          if self.buttons then self.buttons.states.visible = true end
-        end
+      if G and G.OVERLAY_MENU and self.deck_preview and G.FUNCS and G.FUNCS.atb_close_deck_preview then
+        G.FUNCS.atb_close_deck_preview()
       end
-
       return ret
     end
   end
 
   if G and G.FUNCS and type(G.FUNCS.deck_info) == 'function' then
     local raw_deck_info = G.FUNCS.deck_info
+
+    G.FUNCS.atb_close_deck_preview = function()
+      if G.deck_preview then
+        if type(G.deck_preview.remove) == 'function' then
+          pcall(G.deck_preview.remove, G.deck_preview)
+        end
+        G.deck_preview = nil
+      end
+      if G.buttons and G.buttons.states then
+        G.buttons.states.visible = true
+      end
+    end
+
+    G.FUNCS.atb_open_full_deck = function(e)
+      ATB_CLEAR_PINNED_TOOLTIP()
+      G.FUNCS.atb_close_deck_preview()
+      return raw_deck_info(e)
+    end
+
     G.FUNCS.deck_info = function(e)
-      if G.__atb_deck_peeked then
-        G.__atb_deck_peeked = nil
+      if not is_mobile_mode() then
+        return raw_deck_info(e)
+      end
+      if G.deck_preview then
+        G.FUNCS.atb_close_deck_preview()
         return
       end
       ATB_CLEAR_PINNED_TOOLTIP()
-      if G.deck_preview then
-        if type(G.deck_preview.remove) == 'function' then pcall(G.deck_preview.remove, G.deck_preview) end
-        G.deck_preview = nil
+      if G.buttons and G.buttons.states then
+        G.buttons.states.visible = false
       end
-      return raw_deck_info(e)
+      if G.UIDEF and G.UIDEF.deck_preview then
+        local unit_px = (G.TILESIZE and G.TILESCALE) and (G.TILESIZE * G.TILESCALE) or 1
+        local vis_w = (G.__atb_win_w or 0) / math.max(1, unit_px)
+        local wide_mobile = vis_w > 22.8
+        G.deck_preview = UIBox{
+          definition = G.UIDEF.deck_preview(),
+          config = {
+            align = 'cm',
+            offset = { x = wide_mobile and 1.6 or 0, y = -1.1 },
+            major = G.ROOM_ATTACH,
+            bond = 'Weak',
+          },
+        }
+      end
+    end
+  end
+
+  -- Append "详细视图" and "关闭" buttons inside the mobile deck preview popup.
+  if G and G.UIDEF and type(G.UIDEF.deck_preview) == 'function' then
+    local raw_deck_preview = G.UIDEF.deck_preview
+    G.UIDEF.deck_preview = function(args)
+      local t = raw_deck_preview(args)
+      if not is_mobile_mode() or not t or not t.nodes or not t.nodes[1] or not t.nodes[1].nodes then
+        return t
+      end
+
+      local lang = (G.SETTINGS and G.SETTINGS.language) or 'en-us'
+      local detail_label = (lang == 'zh_CN' and '详细视图') or (lang == 'zh_TW' and '詳細檢視') or localize('b_full_deck')
+      local close_label = (lang == 'zh_CN' and '关闭') or (lang == 'zh_TW' and '關閉') or localize('b_back')
+
+      local action_row = {
+        n = G.UIT.R,
+        config = { align = "cm", padding = 0.06 },
+        nodes = {
+          { n = G.UIT.C, config = { id = 'atb_deck_detail_btn', align = "cm", minw = 2.6, minh = 0.62, padding = 0.08, r = 0.1, hover = true, colour = G.C.BLUE, button = 'atb_open_full_deck', shadow = true }, nodes = {
+            { n = G.UIT.T, config = { text = detail_label, scale = 0.36, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+          }},
+          { n = G.UIT.C, config = { minw = 0.16 }, nodes = {} },
+          { n = G.UIT.C, config = { id = 'atb_deck_close_btn', align = "cm", minw = 1.5, minh = 0.62, padding = 0.08, r = 0.1, hover = true, colour = G.C.JOKER_GREY, button = 'atb_close_deck_preview', shadow = true }, nodes = {
+            { n = G.UIT.T, config = { text = close_label, scale = 0.36, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+          }},
+        },
+      }
+
+      -- Original deck_preview nodes may contain mid-array nil holes; insert after highest numeric key.
+      local inner_nodes = t.nodes[1].nodes
+      local max_idx = 0
+      for k in pairs(inner_nodes) do
+        if type(k) == 'number' and k > max_idx then max_idx = k end
+      end
+      inner_nodes[max_idx + 1] = action_row
+      return t
     end
   end
 
