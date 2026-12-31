@@ -185,7 +185,12 @@ do
           popup_direction, ox, oy = 'cl', -0.25, 0
         end
       elseif G and area == G.hand then
-        popup_direction, ox, oy = 'tm', 0, -0.68
+        local btns_vis = G.buttons and G.buttons.states and G.buttons.states.visible
+        if btns_vis then
+          popup_direction, ox, oy = 'tm', 0, (self.highlighted and -1.65 or -2.40)
+        else
+          popup_direction, ox, oy = 'tm', 0, -0.68
+        end
       elseif (G and (area == G.jokers or area == G.consumeables))
              or (self.T and G and G.CARD_H and self.T.y < G.CARD_H * 0.8) then
         if (G and area == G.consumeables) or (self.T and G and G.TILE_W and self.T.x > G.TILE_W * 0.55) then
@@ -273,6 +278,221 @@ do
         ATB_CLEAR_PINNED_TOOLTIP()
       end
       return ret
+    end
+  end
+
+  -- Tag hand action buttons so UIBox.init can place them above G.hand on mobile.
+  if type(create_UIBox_buttons) == 'function' then
+    local raw_create_UIBox_buttons = create_UIBox_buttons
+    create_UIBox_buttons = function(...)
+      local t = raw_create_UIBox_buttons(...)
+      if t and t.config then t.config._atb_hand_buttons = true end
+      return t
+    end
+  end
+
+  if UIBox and type(UIBox.init) == 'function' then
+    local raw_uibox_init = UIBox.init
+    function UIBox:init(args)
+      if is_mobile_mode() and args and args.definition and args.definition.config
+         and args.definition.config._atb_hand_buttons and args.config then
+        args.config.align = 'tm'
+        args.config.offset = { x = 0, y = -1.25 }
+      end
+      return raw_uibox_init(self, args)
+    end
+  end
+
+  -- Keep G.hand low near the bottom edge on mobile because action buttons now sit above it.
+  if CardArea and type(CardArea.move) == 'function' then
+    local raw_cardarea_move = CardArea.move
+    function CardArea:move(dt)
+      if not is_mobile_mode() or not G or self ~= G.hand then
+        return raw_cardarea_move(self, dt)
+      end
+      local lift = (not G.deck_preview and (G.STATE == G.STATES.SELECTING_HAND or G.STATE == G.STATES.DRAW_TO_HAND)) and 0.15 or 0
+      local desired_y = G.TILE_H - G.hand.T.h - lift
+      local rdt = math.max(0, G.real_dt or dt or 0.016)
+      local alpha = math.min(1, 15 * rdt)
+      G.hand.T.y = alpha * desired_y + (1 - alpha) * G.hand.T.y
+      if math.abs(desired_y - G.hand.T.y) < 0.01 then G.hand.T.y = desired_y end
+      if G.STATE == G.STATES.TUTORIAL and G.play and G.play.T then
+        G.play.T.y = G.hand.T.y - 3.6
+      end
+      if Moveable and type(Moveable.move) == 'function' then
+        Moveable.move(self, dt)
+      end
+      if type(self.align_cards) == 'function' then
+        self:align_cards()
+      end
+    end
+  end
+
+  -- Compact, anti-misclick mobile left HUD: tightens empty vertical padding around hand/chips/mult
+  -- and moves Run Info & Options above the Hands/Discards counters instead of the bottom-left corner.
+  if type(create_UIBox_HUD) == 'function' then
+    local raw_create_UIBox_HUD = create_UIBox_HUD
+    create_UIBox_HUD = function(...)
+      if not is_mobile_mode() then
+        return raw_create_UIBox_HUD(...)
+      end
+      local scale = 0.4
+      local stake_sprite = get_stake_sprite(G.GAME.stake or 1, 0.5)
+      local spacing = 0.13
+      local col_w = 2.15
+      local full_w = col_w * 2 + spacing
+      local temp_col = G.C.DYN_UI.BOSS_MAIN
+      local temp_col2 = G.C.DYN_UI.BOSS_DARK
+
+      local hand_block = {
+        n = G.UIT.R,
+        config = { align = "cm", id = 'hand_text_area', colour = darken(G.C.BLACK, 0.1), r = 0.1, emboss = 0.05, padding = 0.03 },
+        nodes = {
+          { n = G.UIT.C, config = { align = "cm" }, nodes = {
+            { n = G.UIT.R, config = { align = "cm", minh = 0.65 }, nodes = {
+              { n = G.UIT.O, config = { id = 'hand_name', func = 'hand_text_UI_set', object = DynaText({ string = { { ref_table = G.GAME.current_round.current_hand, ref_value = "handname_text" } }, colours = { G.C.UI.TEXT_LIGHT }, shadow = true, float = true, scale = scale * 1.4 }) } },
+              { n = G.UIT.O, config = { id = 'hand_chip_total', func = 'hand_chip_total_UI_set', object = DynaText({ string = { { ref_table = G.GAME.current_round.current_hand, ref_value = "chip_total_text" } }, colours = { G.C.UI.TEXT_LIGHT }, shadow = true, float = true, scale = scale * 1.4 }) } },
+              { n = G.UIT.T, config = { ref_table = G.GAME.current_round.current_hand, ref_value = 'hand_level', scale = scale, colour = G.C.UI.TEXT_LIGHT, id = 'hand_level', shadow = true } },
+            }},
+            { n = G.UIT.R, config = { align = "cm", minh = 0.85, padding = 0.05 }, nodes = {
+              { n = G.UIT.C, config = { align = "cr", minw = 2.0, minh = 0.85, r = 0.1, colour = G.C.UI_CHIPS, id = 'hand_chip_area', emboss = 0.05 }, nodes = {
+                { n = G.UIT.O, config = { func = 'flame_handler', no_role = true, id = 'flame_chips', object = Moveable(0, 0, 0, 0), w = 0, h = 0 } },
+                { n = G.UIT.O, config = { id = 'hand_chips', func = 'hand_chip_UI_set', object = DynaText({ string = { { ref_table = G.GAME.current_round.current_hand, ref_value = "chip_text" } }, colours = { G.C.UI.TEXT_LIGHT }, font = G.LANGUAGES['en-us'].font, shadow = true, float = true, scale = scale * 2.2 }) } },
+                { n = G.UIT.B, config = { w = 0.1, h = 0.1 } },
+              }},
+              { n = G.UIT.C, config = { align = "cm" }, nodes = {
+                { n = G.UIT.T, config = { text = "X", lang = G.LANGUAGES['en-us'], scale = scale * 1.9, colour = G.C.UI_MULT, shadow = true } },
+              }},
+              { n = G.UIT.C, config = { align = "cl", minw = 2.0, minh = 0.85, r = 0.1, colour = G.C.UI_MULT, id = 'hand_mult_area', emboss = 0.05 }, nodes = {
+                { n = G.UIT.O, config = { func = 'flame_handler', no_role = true, id = 'flame_mult', object = Moveable(0, 0, 0, 0), w = 0, h = 0 } },
+                { n = G.UIT.B, config = { w = 0.1, h = 0.1 } },
+                { n = G.UIT.O, config = { id = 'hand_mult', func = 'hand_mult_UI_set', object = DynaText({ string = { { ref_table = G.GAME.current_round.current_hand, ref_value = "mult_text" } }, colours = { G.C.UI.TEXT_LIGHT }, font = G.LANGUAGES['en-us'].font, shadow = true, float = true, scale = scale * 2.2 }) } },
+              }},
+            }},
+          }},
+        },
+      }
+
+      local dollars_chips_block = {
+        n = G.UIT.R,
+        config = { align = "cm", r = 0.1, padding = 0, colour = temp_col, emboss = 0.05, id = 'row_dollars_chips' },
+        nodes = {
+          { n = G.UIT.C, config = { align = "cm", padding = 0.08 }, nodes = {
+            { n = G.UIT.C, config = { align = "cm", minw = 1.25 }, nodes = {
+              { n = G.UIT.R, config = { align = "cm", padding = 0, maxw = 1.25 }, nodes = {
+                { n = G.UIT.T, config = { text = localize('k_round'), scale = 0.4, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+              }},
+              { n = G.UIT.R, config = { align = "cm", padding = 0, maxw = 1.25 }, nodes = {
+                { n = G.UIT.T, config = { text = localize('k_lower_score'), scale = 0.4, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+              }},
+            }},
+            { n = G.UIT.C, config = { align = "cm", minw = 3.1, minh = 0.65, r = 0.1, colour = temp_col2 }, nodes = {
+              { n = G.UIT.O, config = { w = 0.5, h = 0.5, object = stake_sprite, hover = true, can_collide = false } },
+              { n = G.UIT.B, config = { w = 0.1, h = 0.1 } },
+              { n = G.UIT.T, config = { ref_table = G.GAME, ref_value = 'chips_text', lang = G.LANGUAGES['en-us'], scale = 0.85, colour = G.C.WHITE, id = 'chip_UI_count', func = 'chip_UI_set', shadow = true } },
+            }},
+          }},
+        },
+      }
+
+      local info_title = tostring(localize('b_run_info_1') or '') .. tostring(localize('b_run_info_2') or '')
+      local buttons_row = {
+        n = G.UIT.R,
+        config = { align = "cm", r = 0.1, colour = G.C.CLEAR, shadow = true, id = 'button_area', padding = 0.02 },
+        nodes = {
+          { n = G.UIT.C, config = { id = 'run_info_button', align = "cm", minh = 0.72, minw = col_w, padding = 0.05, r = 0.1, hover = true, colour = G.C.RED, button = "run_info", shadow = true }, nodes = {
+            { n = G.UIT.R, config = { align = "cm", padding = 0, maxw = col_w - 0.15, focus_args = { button = G.F_GUIDE and 'guide' or 'back', orientation = 'bm' }, func = 'set_button_pip' }, nodes = {
+              { n = G.UIT.T, config = { text = info_title, scale = 0.95 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            }},
+          }},
+          { n = G.UIT.C, config = { minw = spacing }, nodes = {} },
+          { n = G.UIT.C, config = { align = "cm", minh = 0.72, minw = col_w, padding = 0.05, r = 0.1, hover = true, colour = G.C.ORANGE, button = "options", shadow = true }, nodes = {
+            { n = G.UIT.C, config = { align = "cm", maxw = col_w - 0.15, focus_args = { button = 'start', orientation = 'bm' }, func = 'set_button_pip' }, nodes = {
+              { n = G.UIT.T, config = { text = localize('b_options'), scale = 0.95 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            }},
+          }},
+        },
+      }
+
+      local round_block = {
+        n = G.UIT.R,
+        config = { align = "cm", id = 'row_round' },
+        nodes = {
+          { n = G.UIT.C, config = { align = "cm" }, nodes = {
+            { n = G.UIT.R, config = { align = "cm" }, nodes = {
+              { n = G.UIT.C, config = { id = 'hud_hands', align = "cm", padding = 0.05, minw = col_w, colour = temp_col, emboss = 0.05, r = 0.1 }, nodes = {
+                { n = G.UIT.R, config = { align = "cm", minh = 0.3, maxw = col_w - 0.15 }, nodes = {
+                  { n = G.UIT.T, config = { text = localize('k_hud_hands'), scale = 0.85 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                }},
+                { n = G.UIT.R, config = { align = "cm", r = 0.1, minw = col_w - 0.25, colour = temp_col2 }, nodes = {
+                  { n = G.UIT.O, config = { object = DynaText({ string = { { ref_table = G.GAME.current_round, ref_value = 'hands_left' } }, font = G.LANGUAGES['en-us'].font, colours = { G.C.BLUE }, shadow = true, rotate = true, scale = 1.9 * scale }), id = 'hand_UI_count' } },
+                }},
+              }},
+              { n = G.UIT.C, config = { minw = spacing }, nodes = {} },
+              { n = G.UIT.C, config = { align = "cm", padding = 0.05, minw = col_w, colour = temp_col, emboss = 0.05, r = 0.1 }, nodes = {
+                { n = G.UIT.R, config = { align = "cm", minh = 0.3, maxw = col_w - 0.15 }, nodes = {
+                  { n = G.UIT.T, config = { text = localize('k_hud_discards'), scale = 0.85 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                }},
+                { n = G.UIT.R, config = { align = "cm" }, nodes = {
+                  { n = G.UIT.R, config = { align = "cm", r = 0.1, minw = col_w - 0.25, colour = temp_col2 }, nodes = {
+                    { n = G.UIT.O, config = { object = DynaText({ string = { { ref_table = G.GAME.current_round, ref_value = 'discards_left' } }, font = G.LANGUAGES['en-us'].font, colours = { G.C.RED }, shadow = true, rotate = true, scale = 1.9 * scale }), id = 'discard_UI_count' } },
+                  }},
+                }},
+              }},
+            }},
+            { n = G.UIT.R, config = { minh = spacing }, nodes = {} },
+            { n = G.UIT.R, config = { align = "cm" }, nodes = {
+              { n = G.UIT.C, config = { align = "cm", padding = 0.05, minw = full_w, minh = 0.82, colour = temp_col, emboss = 0.05, r = 0.1 }, nodes = {
+                { n = G.UIT.R, config = { align = "cm" }, nodes = {
+                  { n = G.UIT.C, config = { align = "cm", r = 0.1, minw = full_w - 0.25, minh = 0.72, colour = temp_col2 }, nodes = {
+                    { n = G.UIT.O, config = { object = DynaText({ string = { { ref_table = G.GAME, ref_value = 'dollars', prefix = localize('$') } }, maxw = 2.0, colours = { G.C.MONEY }, font = G.LANGUAGES['en-us'].font, shadow = true, spacing = 2, bump = true, scale = 2.0 * scale }), id = 'dollar_text_UI' } },
+                  }},
+                }},
+              }},
+            }},
+            { n = G.UIT.R, config = { minh = spacing }, nodes = {} },
+            { n = G.UIT.R, config = { align = "cm" }, nodes = {
+              { n = G.UIT.C, config = { id = 'hud_ante', align = "cm", padding = 0.05, minw = col_w, minh = 0.85, colour = temp_col, emboss = 0.05, r = 0.1 }, nodes = {
+                { n = G.UIT.R, config = { align = "cm", minh = 0.3, maxw = col_w - 0.15 }, nodes = {
+                  { n = G.UIT.T, config = { text = localize('k_ante'), scale = 0.85 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                }},
+                { n = G.UIT.R, config = { align = "cm", r = 0.1, minw = col_w - 0.25, colour = temp_col2 }, nodes = {
+                  { n = G.UIT.O, config = { object = DynaText({ string = { { ref_table = G.GAME.round_resets, ref_value = 'ante' } }, colours = { G.C.IMPORTANT }, shadow = true, font = G.LANGUAGES['en-us'].font, scale = 1.9 * scale }), id = 'ante_UI_count' } },
+                  { n = G.UIT.T, config = { text = " ", scale = 0.3 * scale } },
+                  { n = G.UIT.T, config = { text = "/ ", scale = 0.7 * scale, colour = G.C.WHITE, shadow = true } },
+                  { n = G.UIT.T, config = { ref_table = G.GAME, ref_value = 'win_ante', scale = scale, colour = G.C.WHITE, shadow = true } },
+                }},
+              }},
+              { n = G.UIT.C, config = { minw = spacing }, nodes = {} },
+              { n = G.UIT.C, config = { align = "cm", padding = 0.05, minw = col_w, minh = 0.85, colour = temp_col, emboss = 0.05, r = 0.1 }, nodes = {
+                { n = G.UIT.R, config = { align = "cm", maxw = col_w - 0.15 }, nodes = {
+                  { n = G.UIT.T, config = { text = localize('k_round'), minh = 0.3, scale = 0.85 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                }},
+                { n = G.UIT.R, config = { align = "cm", r = 0.1, minw = col_w - 0.25, colour = temp_col2, id = 'row_round_text' }, nodes = {
+                  { n = G.UIT.O, config = { object = DynaText({ string = { { ref_table = G.GAME, ref_value = 'round' } }, colours = { G.C.IMPORTANT }, shadow = true, scale = 1.9 * scale }), id = 'round_UI_count' } },
+                }},
+              }},
+            }},
+          }},
+        },
+      }
+
+      return {
+        n = G.UIT.ROOT,
+        config = { align = "cm", padding = 0.03, colour = G.C.UI.TRANSPARENT_DARK },
+        nodes = {
+          { n = G.UIT.R, config = { align = "cm", padding = 0.05, colour = G.C.DYN_UI.MAIN, r = 0.1 }, nodes = {
+            { n = G.UIT.R, config = { align = "cm", colour = temp_col2, r = 0.1, minh = 30, padding = 0.08 }, nodes = {
+              { n = G.UIT.R, config = { align = "cm", minh = 0.15 }, nodes = {} },
+              { n = G.UIT.R, config = { align = "cm", id = 'row_blind', minw = 1, minh = 3.45 }, nodes = {} },
+              dollars_chips_block,
+              hand_block,
+              buttons_row,
+              round_block,
+            }},
+          }},
+        },
+      }
     end
   end
 
@@ -369,6 +589,12 @@ do
           end
         end
 
+        if G.buttons and G.buttons.alignment and G.buttons.alignment.offset then
+          G.buttons.alignment.type = 'tm'
+          G.buttons.alignment.offset.x = 0
+          G.buttons.alignment.offset.y = -1.25
+          G.buttons.alignment.prev_type = nil
+        end
         for _, area in ipairs({G.hand, G.play, G.jokers, G.consumeables, G.deck, G.discard}) do
           safe_call(area, 'hard_set_VT')
           safe_call(area, 'align_cards')
@@ -417,6 +643,19 @@ do
         if G.discard and G.discard.T and G.jokers and G.jokers.T then
           G.discard.T.x = G.jokers.T.x + G.jokers.T.w / 2 + 0.3 + 15
           G.discard.T.y = 4.2
+        end
+
+        if G.buttons and G.buttons.alignment and G.buttons.alignment.offset then
+          if is_mobile_mode() then
+            G.buttons.alignment.type = 'tm'
+            G.buttons.alignment.offset.x = 0
+            G.buttons.alignment.offset.y = -1.25
+          else
+            G.buttons.alignment.type = 'bm'
+            G.buttons.alignment.offset.x = 0
+            G.buttons.alignment.offset.y = 0.3
+          end
+          G.buttons.alignment.prev_type = nil
         end
 
         for _, area in ipairs({G.hand, G.play, G.jokers, G.consumeables, G.deck, G.discard}) do
