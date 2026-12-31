@@ -220,20 +220,8 @@ do
           popup_direction, ox, oy = 'cl', -0.25, 0
         end
       elseif G and area == G.hand then
-        local btns_vis = G.buttons and G.buttons.states and G.buttons.states.visible
-        if btns_vis then
-          local card_cx = ((self.T and self.T.x) or 0) + (((self.T and self.T.w) or G.CARD_W or 2) * 0.5)
-          local hand_cx = ((G.hand.T and G.hand.T.x) or 0) + (((G.hand.T and G.hand.T.w) or 0) * 0.5)
-          if math.abs(card_cx - hand_cx) > 3.9 then
-            -- Outer hand cards sit beside G.buttons horizontally: snug right above the lowered card.
-            popup_direction, ox, oy = 'tm', 0, (self.highlighted and -0.35 or -0.45)
-          else
-            -- Middle hand cards sit directly beneath G.buttons: snug right above G.buttons.
-            popup_direction, ox, oy = 'tm', 0, (self.highlighted and -1.35 or -2.05)
-          end
-        else
-          popup_direction, ox, oy = 'tm', 0, -0.45
-        end
+        -- Action buttons sit cleanly below G.hand on mobile, so every hand tooltip floats right above the card.
+        popup_direction, ox, oy = 'tm', 0, (self.highlighted and -0.35 or -0.40)
       elseif (G and (area == G.jokers or area == G.consumeables))
              or (self.T and G and G.CARD_H and self.T.y < G.CARD_H * 0.8) then
         if (G and area == G.consumeables) or (self.T and G and G.TILE_W and self.T.x > G.TILE_W * 0.55) then
@@ -754,13 +742,52 @@ do
     end
   end
 
-  -- Tag hand action buttons so UIBox.init can place them above G.hand on mobile.
+  -- Compact mobile bottom hand action buttons (below G.hand so tooltips above hand never overlap buttons).
   if type(create_UIBox_buttons) == 'function' then
     local raw_create_UIBox_buttons = create_UIBox_buttons
     create_UIBox_buttons = function(...)
-      local t = raw_create_UIBox_buttons(...)
-      if t and t.config then t.config._atb_hand_buttons = true end
-      return t
+      if not is_mobile_mode() then
+        G.__atb_buttons_mobile = false
+        return raw_create_UIBox_buttons(...)
+      end
+      G.__atb_buttons_mobile = true
+      local text_scale = 0.42
+      local button_height = 0.96
+      local play_button = { n = G.UIT.C, config = { id = 'play_button', align = "cm", minw = 2.5, minh = button_height, padding = 0.14, r = 0.1, hover = true, colour = G.C.BLUE, button = "play_cards_from_highlighted", one_press = true, shadow = true, func = 'can_play' }, nodes = {
+        { n = G.UIT.R, config = { align = "cm", padding = 0 }, nodes = {
+          { n = G.UIT.T, config = { text = localize('b_play_hand'), scale = text_scale, colour = G.C.UI.TEXT_LIGHT, focus_args = { button = 'x', orientation = 'bm' }, func = 'set_button_pip' } },
+        }},
+      }}
+      local discard_button = { n = G.UIT.C, config = { id = 'discard_button', align = "cm", minw = 2.5, minh = button_height, padding = 0.14, r = 0.1, hover = true, colour = G.C.RED, button = "discard_cards_from_highlighted", one_press = true, shadow = true, func = 'can_discard' }, nodes = {
+        { n = G.UIT.R, config = { align = "cm", padding = 0 }, nodes = {
+          { n = G.UIT.T, config = { text = localize('b_discard'), scale = text_scale, colour = G.C.UI.TEXT_LIGHT, focus_args = { button = 'y', orientation = 'bm' }, func = 'set_button_pip' } },
+        }},
+      }}
+      local sort_panel = { n = G.UIT.C, config = { align = "cm", padding = 0.06, r = 0.1, colour = G.C.UI.TRANSPARENT_DARK, outline = 1.5, outline_colour = mix_colours(G.C.WHITE, G.C.JOKER_GREY, 0.7), line_emboss = 1 }, nodes = {
+        { n = G.UIT.R, config = { align = "cm", padding = 0 }, nodes = {
+          { n = G.UIT.R, config = { align = "cm", padding = 0 }, nodes = {
+            { n = G.UIT.T, config = { text = localize('b_sort_hand'), scale = text_scale * 0.68, colour = G.C.UI.TEXT_LIGHT } },
+          }},
+          { n = G.UIT.R, config = { align = "cm", padding = 0.05 }, nodes = {
+            { n = G.UIT.C, config = { align = "cm", minh = 0.56, minw = 0.92, padding = 0.06, r = 0.1, hover = true, colour = G.C.ORANGE, button = "sort_hand_value", shadow = true }, nodes = {
+              { n = G.UIT.T, config = { text = localize('k_rank'), scale = text_scale * 0.68, colour = G.C.UI.TEXT_LIGHT } },
+            }},
+            { n = G.UIT.C, config = { align = "cm", minh = 0.56, minw = 0.92, padding = 0.06, r = 0.1, hover = true, colour = G.C.ORANGE, button = "sort_hand_suit", shadow = true }, nodes = {
+              { n = G.UIT.T, config = { text = localize('k_suit'), scale = text_scale * 0.68, colour = G.C.UI.TEXT_LIGHT } },
+            }},
+          }},
+        }},
+      }}
+      local pos = G.SETTINGS and G.SETTINGS.play_button_pos
+      return {
+        n = G.UIT.ROOT,
+        config = { align = "cm", minw = 1, minh = 0.3, padding = 0.08, r = 0.1, colour = G.C.CLEAR, _atb_hand_buttons = true },
+        nodes = {
+          pos == 1 and discard_button or play_button,
+          sort_panel,
+          pos == 1 and play_button or discard_button,
+        },
+      }
     end
   end
 
@@ -784,8 +811,8 @@ do
           args.definition = { n = G.UIT.ROOT, config = { align = 'cm', colour = G.C.CLEAR }, nodes = {} }
           is_deck_view_badge = true
         elseif args.definition.config._atb_hand_buttons then
-          args.config.align = 'tm'
-          args.config.offset = { x = 0, y = -1.25 }
+          args.config.align = 'bm'
+          args.config.offset = { x = 0, y = 0.44 }
         elseif args.config.align == 'cm' and args.config.major and args.config.major == args.config.parent then
           if G and args.config.parent == G.deck then
             args.config.offset = { x = 0, y = 0.20 }
@@ -802,14 +829,14 @@ do
     end
   end
 
-  -- Keep G.hand low near the bottom edge on mobile because action buttons now sit above it.
+  -- Keep G.hand raised just enough for the compact mobile bottom button bar (1.60 vs desktop 1.90).
   if CardArea and type(CardArea.move) == 'function' then
     local raw_cardarea_move = CardArea.move
     function CardArea:move(dt)
       if not is_mobile_mode() or not G or self ~= G.hand then
         return raw_cardarea_move(self, dt)
       end
-      local lift = (not G.deck_preview and (G.STATE == G.STATES.SELECTING_HAND or G.STATE == G.STATES.DRAW_TO_HAND)) and 0.25 or 0
+      local lift = (not G.deck_preview and (G.STATE == G.STATES.SELECTING_HAND or G.STATE == G.STATES.DRAW_TO_HAND)) and 1.60 or 0
       local desired_y = G.TILE_H - G.hand.T.h - lift
       local rdt = math.max(0, G.real_dt or dt or 0.016)
       local alpha = math.min(1, 15 * rdt)
@@ -1023,7 +1050,28 @@ do
   end
 
   local function rebuild_hud_if_needed(mobile_mode)
-    if not G or G.STAGE ~= G.STAGES.RUN or not G.HUD then return end
+    if not G or G.STAGE ~= G.STAGES.RUN then return end
+
+    if G.buttons and G.__atb_buttons_mobile ~= mobile_mode
+       and type(create_UIBox_buttons) == 'function' and UIBox and G.hand
+       and type(G.buttons.get_UIE_by_ID) == 'function' then
+      local was_visible = G.buttons.states and G.buttons.states.visible
+      pcall(G.buttons.remove, G.buttons)
+      G.buttons = UIBox{
+        definition = create_UIBox_buttons(),
+        config = {
+          align = 'bm',
+          offset = { x = 0, y = mobile_mode and 0.44 or 0.3 },
+          major = G.hand,
+          bond = 'Weak',
+        },
+      }
+      if G.buttons and G.buttons.states and was_visible ~= nil then
+        G.buttons.states.visible = was_visible
+      end
+    end
+
+    if not G.HUD then return end
     if G.__atb_hud_mobile == mobile_mode then return end
     if type(create_UIBox_HUD) ~= 'function' or not UIBox then return end
     local test_hud = G.HUD
@@ -1125,7 +1173,7 @@ do
           local base_hand_w = 6 * G.CARD_W
           G.hand.T.w = math.min(base_hand_w + extra_w * 0.92, math.max(base_hand_w, hand_right - play_left))
           G.hand.T.x = play_left + (hand_right - play_left - G.hand.T.w) * 0.5
-          G.hand.T.y = G.TILE_H - G.hand.T.h - 0.25
+          G.hand.T.y = G.TILE_H - G.hand.T.h - 1.60
         end
 
         if G.play and G.play.T and G.hand and G.hand.T then
@@ -1155,9 +1203,9 @@ do
         end
 
         if G.buttons and G.buttons.alignment and G.buttons.alignment.offset then
-          G.buttons.alignment.type = 'tm'
+          G.buttons.alignment.type = 'bm'
           G.buttons.alignment.offset.x = 0
-          G.buttons.alignment.offset.y = -1.25
+          G.buttons.alignment.offset.y = 0.44
           G.buttons.alignment.prev_type = nil
         end
         for _, area in ipairs({G.hand, G.play, G.jokers, G.consumeables, G.deck, G.discard}) do
@@ -1184,7 +1232,7 @@ do
         if G.hand and G.hand.T then
           G.hand.T.w = 6 * G.CARD_W
           G.hand.T.x = G.TILE_W - G.hand.T.w - 2.85
-          G.hand.T.y = G.TILE_H - G.hand.T.h - (mobile_mode and 0.25 or 0)
+          G.hand.T.y = G.TILE_H - G.hand.T.h - (mobile_mode and 1.60 or 0)
         end
         if G.play and G.play.T and G.hand and G.hand.T then
           G.play.T.w = 5.3 * G.CARD_W
@@ -1218,15 +1266,9 @@ do
         end
 
         if G.buttons and G.buttons.alignment and G.buttons.alignment.offset then
-          if mobile_mode then
-            G.buttons.alignment.type = 'tm'
-            G.buttons.alignment.offset.x = 0
-            G.buttons.alignment.offset.y = -1.25
-          else
-            G.buttons.alignment.type = 'bm'
-            G.buttons.alignment.offset.x = 0
-            G.buttons.alignment.offset.y = 0.3
-          end
+          G.buttons.alignment.type = 'bm'
+          G.buttons.alignment.offset.x = 0
+          G.buttons.alignment.offset.y = mobile_mode and 0.44 or 0.3
           G.buttons.alignment.prev_type = nil
         end
 
