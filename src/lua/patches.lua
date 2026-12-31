@@ -58,6 +58,27 @@ G.F_HTTP_SCORES = false
 -- Save frequently so mobile OS background kills do not lose progress (SQLite / localStorage writes are fast).
 G.F_SAVE_TIMER = 5
 
+-- Flatten CRT barrel distortion and edge mask so the four corners never show black curved borders,
+-- while preserving Balatro's CRT color grading, scanlines, and bloom edge-to-edge.
+if love and love.graphics and type(love.graphics.newShader) == 'function' then
+  local raw_new_shader = love.graphics.newShader
+  love.graphics.newShader = function(path, ...)
+    local sh = raw_new_shader(path, ...)
+    if sh and sh.name == 'CRT' and type(sh.send) == 'function' then
+      local raw_send = sh.send
+      sh.send = function(self, name, ...)
+        if name == 'distortion_fac' or name == 'scale_fac' then
+          return raw_send(self, name, { 1.0, 1.0 })
+        elseif name == 'feather_fac' then
+          return raw_send(self, name, 0.0001)
+        end
+        return raw_send(self, name, ...)
+      end
+    end
+    return sh
+  end
+end
+
 -- Mobile ergonomics: forgiving tap tolerance, larger hitbox, clearer highlight lift,
 -- and optional built-in 1.5x card description scaling.
 if ATB_IS_MOBILE and ATB_IS_MOBILE() then
