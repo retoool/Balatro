@@ -58,29 +58,217 @@ G.F_HTTP_SCORES = false
 -- Save frequently so mobile OS background kills do not lose progress (SQLite / localStorage writes are fast).
 G.F_SAVE_TIMER = 5
 
--- Mobile ergonomics: forgiving tap tolerance and optional built-in 1.5x card description scaling.
+-- Mobile ergonomics: forgiving tap tolerance, larger hitbox, clearer highlight lift,
+-- and optional built-in 1.5x card description scaling.
 if ATB_IS_MOBILE and ATB_IS_MOBILE() then
-  G.MIN_CLICK_DIST = 1.4
+  G.MIN_CLICK_DIST = 1.8
+  G.COLLISION_BUFFER = 0.14
+  G.HIGHLIGHT_H = 0.28 * G.CARD_H
   G.F_MOBILE_UI = (ATB_MOBILE_BIG_TEXT and ATB_MOBILE_BIG_TEXT()) or false
 end
 
--- Override love.resize so portrait phones and square Huawei foldable inner screens (w/h < 1,
--- e.g. Mate X5 2224x2496) keep their real height instead of clamping h = w.
+-- Responsive mobile & wide-screen layout helper + touch tap fixes.
 do
-  local function safe_recalc(obj)
-    if obj and type(obj.recalculate) == 'function' then
-      pcall(obj.recalculate, obj)
+  local function safe_call(obj, method, ...)
+    if obj and type(obj[method]) == 'function' then
+      pcall(obj[method], obj, ...)
     end
   end
 
+  local function is_mobile_mode()
+    if ATB_IS_MOBILE and ATB_IS_MOBILE() then return true end
+    local w = (G and G.__atb_win_w) or 0
+    local h = (G and G.__atb_win_h) or 999
+    return h <= 520 and (w / math.max(1, h)) > 1.80
+  end
+
+  -- Extend Card.click_timeout on mobile so slower thumb taps while reading cards still register.
+  if Card and type(Card.init) == 'function' then
+    local raw_card_init = Card.init
+    function Card:init(...)
+      local ret = raw_card_init(self, ...)
+      if is_mobile_mode() then
+        self.click_timeout = 0.6
+      end
+      return ret
+    end
+  end
+
+  -- Fix fast-tap race on mobile: if pointerdown & pointerup arrive in the same frame,
+  -- L_cursor_queue has not been processed yet when L_cursor_release runs. Flush it first
+  -- so the tap presses the right card and is_cursor_down never gets stuck true.
+  if Controller and type(Controller.L_cursor_release) == 'function' then
+    local raw_L_release = Controller.L_cursor_release
+    function Controller:L_cursor_release(x, y)
+      if self.L_cursor_queue and G and G.TILESCALE and G.TILESIZE then
+        local q = self.L_cursor_queue
+        self.L_cursor_queue = nil
+        local denom = G.TILESCALE * G.TILESIZE
+        if denom > 0 and G.CURSOR and G.CURSOR.T then
+          G.CURSOR.T.x = q.x / denom
+          G.CURSOR.T.y = q.y / denom
+        end
+        safe_call(self, 'get_cursor_collision', G.CURSOR and G.CURSOR.T)
+        safe_call(self, 'update_focus')
+        safe_call(self, 'set_cursor_hover')
+        if type(self.L_cursor_press) == 'function' then
+          pcall(self.L_cursor_press, self, q.x, q.y)
+        end
+      end
+      return raw_L_release(self, x, y)
+    end
+  end
+
+  function ATB_APPLY_MOBILE_LAYOUT()
+    if not G or not G.window_prev or not G.TILESIZE or not G.TILESCALE then return end
+    local w = G.__atb_win_w or (love.graphics and love.graphics.getWidth and love.graphics.getWidth()) or G.window_prev.w
+    local h = G.__atb_win_h or (love.graphics and love.graphics.getHeight and love.graphics.getHeight()) or G.window_prev.h
+    if not w or not h or w <= 0 or h <= 0 then return end
+
+    local unit_px = G.TILESIZE * G.TILESCALE
+    if unit_px <= 0 then return end
+    local vis_w = w / unit_px
+    local wide_mobile = is_mobile_mode() and vis_w > 22.8
+
+    if wide_mobile then
+      local extra_w = math.max(0, math.min(vis_w - 21.4, 8.0))
+      local left_shift = extra_w * 0.48
+      local right_shift = extra_w * 0.52
+
+      -- Expand spatial hit-test bounds so shifted HUD (left) and deck (right) stay clickable.
+      G.DRAW_HASH_BUFF = math.max(2, math.ceil(math.max(left_shift, right_shift)) + 3)
+
+      if G.STAGE == G.STAGES.RUN then
+        if G.HUD and G.HUD.alignment and G.HUD.alignment.offset then
+          G.HUD.alignment.offset.x = -0.7 - left_shift
+          safe_call(G.HUD, 'align_to_major')
+          safe_call(G.HUD, 'recalculate')
+          safe_call(G.HUD_blind, 'align_to_major')
+        end
+
+        local play_left = 4.86 - left_shift
+        if G.deck and G.deck.T then
+          G.deck.T.x = G.TILE_W + right_shift - G.deck.T.w - 0.35
+          G.deck.T.y = G.TILE_H - G.deck.T.h - 0.1
+        end
+
+        if G.hand and G.hand.T then
+          local deck_x = (G.deck and G.deck.T and G.deck.T.x) or (G.TILE_W + right_shift - 2.6)
+          local hand_right = deck_x - 0.45
+          local base_hand_w = 6 * G.CARD_W
+          G.hand.T.w = math.min(base_hand_w + extra_w * 0.92, math.max(base_hand_w, hand_right - play_left))
+          G.hand.T.x = play_left + (hand_right - play_left - G.hand.T.w) * 0.5
+          G.hand.T.y = G.TILE_H - G.hand.T.h - 0.15
+        end
+
+        if G.play and G.play.T and G.hand and G.hand.T then
+          G.play.T.w = 5.3 * G.CARD_W + extra_w * 0.28
+          G.play.T.x = G.hand.T.x + (G.hand.T.w - G.play.T.w) * 0.5
+          G.play.T.y = G.hand.T.y - 3.55
+        end
+
+        if G.jokers and G.jokers.T then
+          local top_right = G.TILE_W + right_shift - 0.9
+          local top_avail = math.max(14.95, top_right - play_left)
+          G.jokers.T.w = math.min(4.9 * G.CARD_W + extra_w * 0.62, top_avail * 0.66)
+          G.jokers.T.x = play_left - 0.05
+          G.jokers.T.y = 0
+
+          if G.consumeables and G.consumeables.T then
+            local base_cons_w = 2.3 * G.CARD_W
+            G.consumeables.T.w = math.min(base_cons_w + extra_w * 0.28, math.max(base_cons_w, top_avail - G.jokers.T.w - 0.25))
+            G.consumeables.T.x = G.jokers.T.x + G.jokers.T.w + 0.25
+            G.consumeables.T.y = 0
+          end
+
+          if G.discard and G.discard.T then
+            G.discard.T.x = G.jokers.T.x + G.jokers.T.w / 2 + 0.3 + 15
+            G.discard.T.y = 4.2
+          end
+        end
+
+        for _, area in ipairs({G.hand, G.play, G.jokers, G.consumeables, G.deck, G.discard}) do
+          safe_call(area, 'hard_set_VT')
+          safe_call(area, 'align_cards')
+        end
+        for _, box in ipairs({G.buttons, G.shop, G.blind_select, G.booster_pack}) do
+          safe_call(box, 'align_to_major')
+          safe_call(box, 'recalculate')
+        end
+      end
+    else
+      -- Restore standard desktop / square-foldable geometry and hit-test padding.
+      G.DRAW_HASH_BUFF = 2
+
+      if G.STAGE == G.STAGES.RUN then
+        if G.HUD and G.HUD.alignment and G.HUD.alignment.offset then
+          G.HUD.alignment.offset.x = -0.7
+          safe_call(G.HUD, 'align_to_major')
+          safe_call(G.HUD, 'recalculate')
+          safe_call(G.HUD_blind, 'align_to_major')
+        end
+
+        if G.hand and G.hand.T then
+          G.hand.T.w = 6 * G.CARD_W
+          G.hand.T.x = G.TILE_W - G.hand.T.w - 2.85
+          G.hand.T.y = G.TILE_H - G.hand.T.h
+        end
+        if G.play and G.play.T and G.hand and G.hand.T then
+          G.play.T.w = 5.3 * G.CARD_W
+          G.play.T.x = G.hand.T.x + (G.hand.T.w - G.play.T.w) / 2
+          G.play.T.y = G.hand.T.y - 3.6
+        end
+        if G.jokers and G.jokers.T and G.hand and G.hand.T then
+          G.jokers.T.w = 4.9 * G.CARD_W
+          G.jokers.T.x = G.hand.T.x - 0.1
+          G.jokers.T.y = 0
+        end
+        if G.consumeables and G.consumeables.T and G.jokers and G.jokers.T then
+          G.consumeables.T.w = 2.3 * G.CARD_W
+          G.consumeables.T.x = G.jokers.T.x + G.jokers.T.w + 0.2
+          G.consumeables.T.y = 0
+        end
+        if G.deck and G.deck.T then
+          G.deck.T.x = G.TILE_W - G.deck.T.w - 0.5
+          G.deck.T.y = G.TILE_H - G.deck.T.h
+        end
+        if G.discard and G.discard.T and G.jokers and G.jokers.T then
+          G.discard.T.x = G.jokers.T.x + G.jokers.T.w / 2 + 0.3 + 15
+          G.discard.T.y = 4.2
+        end
+
+        for _, area in ipairs({G.hand, G.play, G.jokers, G.consumeables, G.deck, G.discard}) do
+          safe_call(area, 'hard_set_VT')
+          safe_call(area, 'align_cards')
+        end
+        for _, box in ipairs({G.buttons, G.shop, G.blind_select, G.booster_pack}) do
+          safe_call(box, 'align_to_major')
+          safe_call(box, 'recalculate')
+        end
+      end
+    end
+  end
+
+  -- Override love.resize so portrait phones and square Huawei foldable inner screens (w/h < 1,
+  -- e.g. Mate X5 2224x2496) keep their real height instead of clamping h = w, and slightly tighten
+  -- margins on compact mobile screens for larger, easier-to-tap cards.
   function love.resize(w, h)
     if not w or not h or w <= 0 or h <= 0 then return end
     if not G or not G.window_prev then return end
 
-    if w / h < G.window_prev.orig_ratio then
-      G.TILESCALE = G.window_prev.orig_scale * w / G.window_prev.w
+    G.__atb_win_w = w
+    G.__atb_win_h = h
+
+    local ratio = w / h
+    local mobile_wide = is_mobile_mode() and ratio > 1.80
+    local mobile_narrow = (ratio < G.window_prev.orig_ratio) and ((ATB_IS_MOBILE and ATB_IS_MOBILE()) or w <= 900)
+
+    if ratio < G.window_prev.orig_ratio then
+      local fit_factor = mobile_narrow and (22.0 / 21.15) or 1
+      G.TILESCALE = G.window_prev.orig_scale * fit_factor * w / G.window_prev.w
     else
-      G.TILESCALE = G.window_prev.orig_scale * h / G.window_prev.h
+      local fit_factor = mobile_wide and (12.9 / 12.55) or 1
+      G.TILESCALE = G.window_prev.orig_scale * fit_factor * h / G.window_prev.h
     end
 
     if G.ROOM then
@@ -91,11 +279,11 @@ do
         G.ROOM_ATTACH.T.h = G.TILE_H
       end
 
-      if w / h < G.window_prev.orig_ratio then
-        G.ROOM.T.x = G.ROOM_PADDING_W
+      if ratio < G.window_prev.orig_ratio then
+        G.ROOM.T.x = mobile_narrow and 0.78 or G.ROOM_PADDING_W
         G.ROOM.T.y = (h / (G.TILESIZE * G.TILESCALE) - (G.ROOM.T.h + G.ROOM_PADDING_H)) / 2 + G.ROOM_PADDING_H / 2
       else
-        G.ROOM.T.y = G.ROOM_PADDING_H
+        G.ROOM.T.y = mobile_wide and 0.525 or G.ROOM_PADDING_H
         G.ROOM.T.x = (w / (G.TILESIZE * G.TILESCALE) - (G.ROOM.T.w + G.ROOM_PADDING_W)) / 2 + G.ROOM_PADDING_W / 2
       end
 
@@ -105,10 +293,10 @@ do
         r = G.ROOM.T.r
       }
 
-      safe_recalc(G.buttons)
-      safe_recalc(G.HUD)
-      safe_recalc(G.OVERLAY_MENU)
-      safe_recalc(G.SPLASH_LOGO)
+      safe_call(G.buttons, 'recalculate')
+      safe_call(G.HUD, 'recalculate')
+      safe_call(G.OVERLAY_MENU, 'recalculate')
+      safe_call(G.SPLASH_LOGO, 'recalculate')
     end
 
     G.WINDOWTRANS = {
@@ -122,6 +310,26 @@ do
     G.CANV_SCALE = 1
     G.CANVAS = love.graphics.newCanvas(w, h, {type = '2d', readable = true})
     if G.CANVAS and G.CANVAS.setFilter then G.CANVAS:setFilter('linear', 'linear') end
+
+    ATB_APPLY_MOBILE_LAYOUT()
+  end
+
+  if type(set_screen_positions) == 'function' then
+    local raw_set_screen_positions = set_screen_positions
+    set_screen_positions = function(...)
+      local ret = raw_set_screen_positions(...)
+      ATB_APPLY_MOBILE_LAYOUT()
+      return ret
+    end
+  end
+
+  if Game and type(Game.start_run) == 'function' then
+    local raw_start_run = Game.start_run
+    function Game:start_run(...)
+      local ret = raw_start_run(self, ...)
+      ATB_APPLY_MOBILE_LAYOUT()
+      return ret
+    end
   end
 end
 

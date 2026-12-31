@@ -91,6 +91,12 @@
     flex: 1 1 auto;
     min-height: 0;
   }
+
+  /* Compact top-right menu toggle on short landscape phones (e.g. iPhone 16: 852x393) */
+  @media (max-height: 500px) and (orientation: landscape) {
+    .atb-bar { opacity: .22; }
+    .atb-btn { min-width: 36px; min-height: 36px; font-size: 14px; padding: 0 8px; }
+  }
 </style>
 </head>
 <body>
