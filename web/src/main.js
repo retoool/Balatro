@@ -98,6 +98,9 @@
     }
 
     async init() {
+      if (root.ATBLuaHost && typeof root.ATBLuaHost.prepare === 'function') {
+        await root.ATBLuaHost.prepare(root.ATB_BASE() + 'src/lib/glue.wasm');
+      }
       const [imgs] = await Promise.all([loadImages(), loadFont()]);
       for (const [name, img] of Object.entries(imgs)) {
         this.images[name] = { handle: this.gfx.addImage(img), w: img.naturalWidth, h: img.naturalHeight };
@@ -118,7 +121,10 @@
       }
       if (root.visualViewport) root.visualViewport.addEventListener('resize', scheduleFit);
       if (root.ATBFoldable && typeof root.ATBFoldable.onChange === 'function') {
-        root.ATBFoldable.onChange(() => scheduleFit());
+        root.ATBFoldable.onChange(() => {
+          scheduleFit();
+          this.applyMobileLayout();
+        });
       }
       root.ATB_ON_LIFECYCLE = (state) => this._handleLifecycle(state);
       root.ATB_ON_BACK_PRESSED = () => this._handleBackPressed();
@@ -144,6 +150,9 @@
 
     /* ---------------------------------------------------------------- Lua host */
     boot() {
+      if (this.host && typeof this.host.close === 'function') {
+        try { this.host.close(); } catch (e) { /* ignore */ }
+      }
       const host = this.host = new root.ATBLuaHost();
       const g = this.gfx, t = this.text, a = this.audio, self = this;
       root.ATBCore.installCore(host, { onQuit: () => { self.running = false; } });
@@ -174,6 +183,17 @@
         return root.ATBLuaHost.multi(im.handle, im.w, im.h);
       });
       d('present', () => g.flush());
+      // Batched transform helpers used by optimized Lua hot paths (one native call instead of 7).
+      d('prepDraw', (tile, cx, cy, r, ox, oy, s) => {
+        g.push(); g.scale(tile); g.translate(cx, cy);
+        if (r !== 0) g.rotate(r);
+        g.translate(ox, oy); g.scale(s);
+      });
+      d('translateContainer', (tile, w, h, r, x, y) => {
+        g.translate(w * tile * 0.5, h * tile * 0.5);
+        if (r !== 0) g.rotate(r);
+        g.translate(-w * tile * 0.5 + x * tile, -h * tile * 0.5 + y * tile);
+      });
       d('winSize', () => root.ATBLuaHost.multi(g.cssW, g.cssH));
       d('screenSize', () => root.ATBLuaHost.multi(root.screen.width || g.cssW, root.screen.height || g.cssH));
       d('mouseX', () => this.mouse.x); d('mouseY', () => this.mouse.y);
@@ -189,6 +209,11 @@
       host.run("love.graphics.present = __js.present", 'present');
       host.setGlobalFn('ATB_DETECT_LANG', detectLanguage);
       host.setGlobalFn('ATB_IS_MOBILE', () => !!(root.ATBFoldable && (typeof root.ATBFoldable.state.mobileLayout === 'boolean' ? root.ATBFoldable.state.mobileLayout : root.ATBFoldable.state.isMobile)));
+      host.setGlobalFn('ATB_SAFE_INSET_GET', () => {
+        const st = root.ATBFoldable && root.ATBFoldable.state;
+        const ins = (st && st.insets) || { left: 0, right: 0, top: 0, bottom: 0 };
+        return root.ATBLuaHost.multi(ins.left || 0, ins.right || 0, ins.top || 0, ins.bottom || 0);
+      });
       host.setGlobalFn('ATB_MOBILE_BIG_TEXT', () => !!(root.ATBFoldable && root.ATBFoldable.state.mobileBigText));
       host.run("require 'main'", 'main');
       const stage = new URLSearchParams(root.location.search).get('atb_verify_stage') || '';

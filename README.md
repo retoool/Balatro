@@ -49,8 +49,8 @@ python -m http.server 8765
 | 项 | 说明 |
 |---|---|
 | 运行方式 | 浏览器内用 Lua 虚拟机运行**原版 Lua**；渲染为 WebGL2 画布（19 个原版着色器原样运行，含 foil/holo/polychrome/negative 卡面效果、溶解、背景漩涡）。无 WebGL2 时自动降级为 Canvas2D 渲染，不会黑屏 |
-| 第三方代码 | **唯一的第三方运行时是 [fengari](https://fengari.io)（MIT 协议，Lua 5.3 的 JS 实现）**，随项目以补丁后的单文件 `src/lib/fengari.min.js` 提供。运行原版 Lua 必须有一个 Lua VM。补丁内容见下 |
-| fengari 补丁 | ① 整数 `+ - *` 不再 32 位回绕（大分数不会变负）；② 浮点整数值按 Lua 5.1 风格打印（`12` 而非 `12.0`）；③ 用 `= undefined` 替代 `delete stack[i]`，逻辑耗时约降为 40%；④ `math.randomseed` 原实现用 `x\|0` 截断种子，原版用 (0,1) 小数播种，导致所有随机数完全相同、商店生成死循环（提现后卡死），改为对 double 位模式哈希 + mulberry32；⑤ **`pairs` 数组遍历顺序**：fengari 按哈希链序遍历，小数组会倒序（LuaJIT 按索引正序），导致 UI 兄弟节点布局乱序——卡包打开后卡区被排到屏幕外（卡包内无卡、跳过按钮被禁用不可点）。已在 `love.lua` 中覆盖全局 `pairs`：精确数组（键恰为 1..n）按索引正序迭代，其余表保持引擎序；另在 `patches.lua` 中将 `UIBox:set_parent_child` 的节点遍历改为**按索引跳过 nil 空洞的顺序遍历**（不能用 `ipairs`——UI 定义数组常含中途 nil 空洞，如选项菜单 `contents` 与主菜单语言按钮列，`ipairs` 会在第一个空洞处中断，导致语言切换按钮与「统计数据/定制牌组/制作人员」整批消失） |
+| 第三方代码 | **Lua 运行时使用 [wasmoon](https://github.com/ceifa/wasmoon)（MIT 协议，将官方 Lua 5.4 编译为 WebAssembly）**，文件为 `src/lib/wasmoon.js` 与 `src/lib/glue.wasm`；通过 `src/host/lua_bridge.js` 的原始 Lua C API 桥接调用 JS natives |
+| Lua 兼容层 | `love.lua` 提供 LÖVE 11.x API shim 与 Lua 5.1/LuaJIT 兼容（`unpack`、`loadstring`、`table.getn/maxn`、`math.pow/atan2/log10` 等、`math.randomseed` 浮点转整数、`bit` 扩展、`table.remove/insert` 越界静默等）；`patches.lua` 包含手机布局与性能热路径优化 |
 | 音频方案 | HTTP 环境：Web Audio（一次解码、多声部、变速变调）；`file://` 环境：自动降级为池化 `HTMLAudioElement`；配乐用 `HTMLAudioElement` 流式播放并按共享时钟同步五轨淡入淡出；首次手势解锁；音效后台限流预热（并发 ≤ 3），其余懒加载 |
 | 多语言 | 保留原版全部 15 种语言的游戏内热切换（涵盖 `en` / `zh-CN` / `ja` / `fr` / `de` / `es`）；首次启动按 `navigator.language` 自动选择；页面工具栏文字提供 6 语言 |
 | 存档与跨端同步 | 原版存档（设置、配置文件、进度、跑局）写入 `localStorage`（命名空间 `atb_balatro_fs:`，`try/catch` + 内存降级）。工具栏 ⬇/⬆ 导出/导入 JSON（`game_id: "atb_balatro"` 校验，失败保持原存档），导入后**无需刷新页面**，直接软重启 Lua VM |
@@ -81,7 +81,7 @@ Balatro/
 │   ├── shaders.js       19 个原版 .fs 着色器
 │   └── fonts/           m6x11plus（data-URI）
 ├── src/
-│   ├── lib/fengari.min.js
+│   ├── lib/wasmoon.js、glue.wasm
 │   ├── host/            lua_bridge.js、core.js（虚拟文件系统）、gfx_gl.js、gfx_text.js、gfx_2d.js、audio.js
 │   ├── lua/             love.lua（LÖVE API shim）、patches.lua、verify.lua
 │   ├── main.js          运行时、输入、主循环
@@ -90,7 +90,7 @@ Balatro/
 └── dist/                构建产物（release zip / standalone html，不入库，可由移植工作区重新生成）
 ```
 
-> 资源重建工具链（`extract_data.py` / `build_assets.py` / `build_lua_bundle.py` / fengari 打补丁脚本 / 无头冒烟测试等）位于移植工作区 `tools/` 目录，未包含在本仓库；仓库内的 `assets/` 已是完整可运行的打包产物。重新生成资源需要原版 `Balatro.exe`（按 ZIP 解包）作为输入。
+> 资源重建工具链（`extract_data.py` / `build_assets.py` / `build_lua_bundle.py` / Lua 运行时构建/打包脚本 / 无头冒烟测试等）位于移植工作区 `tools/` 目录，未包含在本仓库；仓库内的 `assets/` 已是完整可运行的打包产物。重新生成资源需要原版 `Balatro.exe`（按 ZIP 解包）作为输入。
 
 ## 🧬 移植归属与 AI 模型信息
 

@@ -7,45 +7,16 @@ local J = __js
 -------------------------------------------------------------------------------
 unpack = unpack or table.unpack
 loadstring = loadstring or load
--- fengari iterates table entries in hash-chain order, so pairs() over a Lua
--- array is NOT in index order (a 3-element array comes out reversed). LuaJIT,
--- which the original game targets, walks the array part in index order - UI
--- layouts (UIBox:set_parent_child), scoring loops and event queues depend on
--- it. Override pairs to iterate exact arrays 1..n in order; every other table
--- keeps the engine's iteration order. __pairs metamethods still win. Arrays
--- that shrink DURING iteration are handled by skipping nil slots (see below).
+-- Note: the bundled fengari is patched so integer-keyed table entries are kept in
+-- ascending key order (matching LuaJIT's array traversal), so native pairs() works
+-- directly without a slow Lua-level wrapper.
+-- Lua 5.4 requires integer arguments for randomseed; LuaJIT/Lua 5.1 truncates.
 do
-  local _pairs, _next, _type, _rawget = pairs, next, type, rawget
-  local _rawlen = rawlen or function(t) return #t end
-  local _getmeta = getmetatable
-  pairs = function(t, ...)
-    if _type(t) ~= 'table' then return _pairs(t, ...) end
-    local mt = _getmeta(t)
-    if mt and mt.__pairs then return _pairs(t, ...) end
-    local n = _rawlen(t)
-    if n < 1 then return _pairs(t, ...) end
-    -- only take over when the table is an exact array (keys are 1..n, no holes, no extra keys)
-    local is_array, seen, k = true, 0, _next(t)
-    while k do
-      if _type(k) == 'number' and k % 1 == 0 and k >= 1 and k <= n then seen = seen + 1
-      else is_array = false break end
-      k = _next(t, k)
-    end
-    if not is_array or seen ~= n then return _pairs(t, ...) end
-    local i = 0
-    return function(tt)
-      -- Slots can legitimately become nil mid-iteration: game code calls
-      -- table.remove(G.MOVEABLES, k) from inside the update loop (Card:update
-      -- dropping its focused_ui / alert UIBoxes, e.g. after skipping a blind).
-      -- next() never yields nil values - a nil slot is simply not a key - so
-      -- skip holes instead of handing nil to the caller (which would be an
-      -- "attempt to index a nil value" crash at the call site).
-      while i < n do
-        i = i + 1
-        local v = _rawget(tt, i)
-        if v ~= nil then return i, v end
-      end
-    end, t, nil
+  local _randomseed = math.randomseed
+  math.randomseed = function(x)
+    x = tonumber(x) or 0
+    x = x < 0 and math.ceil(x) or math.floor(x)
+    return _randomseed(x)
   end
 end
 math.pow = math.pow or function(a, b) return a ^ b end
@@ -220,17 +191,20 @@ end
 -------------------------------------------------------------------------------
 local gfx = {}
 love.graphics = gfx
-local color = {1, 1, 1, 1}
+local cr, cg, cb, ca = 1, 1, 1, 1
 local current_font
 local default_font_size = 12
 
 local function set_color(r, g, b, a)
   if type(r) == 'table' then r, g, b, a = r[1], r[2], r[3], r[4] end
-  color[1], color[2], color[3], color[4] = r or 1, g or 1, b or 1, a or 1
-  J.setColor(color[1], color[2], color[3], color[4])
+  r, g, b, a = r or 1, g or 1, b or 1, a or 1
+  if r ~= cr or g ~= cg or b ~= cb or a ~= ca then
+    cr, cg, cb, ca = r, g, b, a
+    J.setColor(r, g, b, a)
+  end
 end
 gfx.setColor = set_color
-function gfx.getColor() return color[1], color[2], color[3], color[4] end
+function gfx.getColor() return cr, cg, cb, ca end
 function gfx.getWidth() local w = J.winSize(); return w end
 function gfx.getHeight() local _, h = J.winSize(); return h end
 function gfx.getDimensions() return J.winSize() end
@@ -298,7 +272,7 @@ end
 function Quad:type() return 'Quad' end
 function gfx.newQuad(x, y, w, h, sw, sh)
   if type(sw) == 'table' then sw, sh = sw:getDimensions() end
-  return setmetatable({x = x, y = y, w = w, h = h, sw = sw, sh = sh}, Quad)
+  return setmetatable({x = x, y = y, w = w, h = h, sw = sw, sh = sh, is_quad = true}, Quad)
 end
 
 -- Canvas (offscreen FBO so Balatro's final CRT.fs color grading runs) ----------
@@ -330,7 +304,6 @@ Shader.__index = Shader
 function Shader:send(name, ...)
   local v = ...
   if select('#', ...) > 1 then v = {...} end
-  self.u[name] = v
   J.shaderSend(self.name, name, v)
 end
 function Shader:hasUniform() return true end
@@ -405,7 +378,7 @@ function gfx.print(t, a, b, c, d, e, f, g)
   parts = flatten(t)
   local x, y, r, sx, sy = a or 0, b or 0, c or 0, d or 1, e or d or 1
   local ox = 0
-  J.drawText(font.id, parts, x, y, r, sx, sy, 0, 0, color[1], color[2], color[3], color[4])
+  J.drawText(font.id, parts, x, y, r, sx, sy, 0, 0, cr, cg, cb, ca)
 end
 function gfx.printf(t, font, x, y, limit)
   if type(font) ~= 'table' then font, x, y, limit = gfx.getFont(), font, x, y end
@@ -414,18 +387,16 @@ end
 
 -- draw ------------------------------------------------------------------------
 function gfx.draw(d, q, x, y, r, sx, sy, ox, oy)
-  local ty = d.type and d:type()
-  if ty == 'Text' then
-    -- (Text, x, y, r, sx, sy, ox, oy) -- no quad form
+  if d.parts then
+    -- Text: (Text, x, y, r, sx, sy, ox, oy) -- no quad form
     x, y, r, sx, sy, ox, oy = q, x, y, r, sx, sy, ox
-    J.drawText(d.font.id, d.parts, x or 0, y or 0, r or 0, sx or 1, sy or sx or 1, ox or 0, oy or 0,
-      color[1], color[2], color[3], color[4])
+    J.drawText(d.font.id, d.parts, x or 0, y or 0, r or 0, sx or 1, sy or sx or 1, ox or 0, oy or 0, cr, cg, cb, ca)
     return
   end
+  local qx, qy, qw, qh
   if d.is_canvas then
     if not d.id or d.id == 0 then return end
-    local qx, qy, qw, qh
-    if getmetatable(q) == Quad then
+    if type(q) == 'table' and q.is_quad then
       qx, qy, qw, qh = q.x, q.y, q.w, q.h
     else
       x, y, r, sx, sy, ox, oy = q, x, y, r, sx, sy, ox
@@ -434,8 +405,7 @@ function gfx.draw(d, q, x, y, r, sx, sy, ox, oy)
     J.drawImage(d.id, 1, qx, qy, qw, qh, x or 0, y or 0, r or 0, sx or 1, sy or sx or 1, ox or 0, oy or 0)
     return
   end
-  local qx, qy, qw, qh
-  if getmetatable(q) == Quad then
+  if type(q) == 'table' and q.is_quad then
     qx, qy, qw, qh = q.x, q.y, q.w, q.h
   else
     x, y, r, sx, sy, ox, oy = q, x, y, r, sx, sy, ox

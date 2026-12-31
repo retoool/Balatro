@@ -21,9 +21,10 @@
   body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; font-family: system-ui, sans-serif; }
   #stage {
     position: fixed; inset: 0; height: 100dvh; box-sizing: border-box; touch-action: none;
-    /* Gameplay canvas fills the entire display including camera cutout/safe areas.
-       Safe insets are only applied to floating controls (toolbar/toast/rotate hint). */
+    /* Canvas stays full-bleed edge-to-edge (no black bars). Side camera clearance is
+       handled inside the game by shifting the mobile HUD panel right in Lua. */
     padding: 0;
+    box-sizing: border-box;
     background: #000; display: flex; flex-direction: column;
   }
   #view { position: relative; width: 100%; height: 100%; flex: 1 1 auto; min-height: 0; }
@@ -138,7 +139,7 @@
 (function () {
   window.ATB_MOBILE_PAGE = true;
   var bases = ['./', '../'], base = null;
-  var CACHE_VER = '20261231j';
+  var CACHE_VER = '20261231s';
   var isHttp = /^https?:$/i.test(location.protocol || '');
   var mutableScripts = {
     'assets/lua_bundle.js': 1,
@@ -153,7 +154,7 @@
   };
   var scripts = [
     'assets/lua_bundle.js', 'assets/data/data.js', 'assets/images_data.js', 'assets/shaders.js', 'assets/fonts/font_data.js', 'assets/fonts/cjk_fonts.js',
-    'src/lib/fengari.min.js', 'src/host/lua_bridge.js', 'src/host/core.js', 'src/host/gfx_gl.js', 'src/host/gfx_text.js', 'src/host/gfx_2d.js',
+    'src/lib/wasmoon.js', 'src/host/lua_bridge.js', 'src/host/core.js', 'src/host/gfx_gl.js', 'src/host/gfx_text.js', 'src/host/gfx_2d.js',
     'src/host/audio.js', 'src/host/foldable.js', 'src/main.js', 'src/ui.js'
   ];
   function load(path, bi, ok, fail) {
