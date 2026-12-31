@@ -1,13 +1,15 @@
 /* Mobile & Huawei foldable screen adaptation manager.
  * Detects screen posture (Mate X / X3 / X5 / X6 square inner screen, 21:9 cover screen,
- * Pocket / Mate XT, tabletop hover mode), syncs native WindowInsets cutouts & hinge bounds
- * into CSS custom properties, and persists mobile display preferences. */
+ * Pocket / Mate XT tri-fold, tabletop hover mode), syncs native WindowInsets cutouts & hinge bounds
+ * into CSS custom properties, automatically enables landscape for regular narrow phones while
+ * keeping Huawei foldables free-orientation, and persists mobile display preferences. */
 (function (root) {
   'use strict';
 
   const PREF_KEY = 'atb_mobile_prefs';
   const DPR_CHOICES = [1, 1.5, 2];
   const ORIENT_CHOICES = ['auto', 'landscape', 'portrait'];
+  const HUAWEI_FOLD_MODEL_RE = /(mate\s*x|pocket|pura\s*x|\b(tah|tet|pal|alt|icl|grl|vli|bal|lem|ver|tsp|psd)-)/i;
 
   function readPrefStorage() {
     try {
@@ -37,6 +39,15 @@
     } catch (e) { /* ignore */ }
   }
 
+  function isHuaweiFoldableModel(manufacturer, model, ua) {
+    const m = String(manufacturer || '');
+    const d = String(model || '');
+    const u = String(ua || '');
+    const huaweiBrand = /HUAWEI|HONOR/i.test(m) || /HUAWEI|HarmonyOS|HMSCore|HONOR/i.test(u);
+    if (!huaweiBrand) return false;
+    return HUAWEI_FOLD_MODEL_RE.test(d) || HUAWEI_FOLD_MODEL_RE.test(u);
+  }
+
   function detectBasicEnv() {
     const isNativeAndroid = !!root.BalatroNative;
     const ua = (root.navigator && root.navigator.userAgent) || '';
@@ -57,7 +68,7 @@
       }
     } catch (e) { /* ignore */ }
     const isHuawei = /HUAWEI|HONOR/i.test(manufacturer) || /HUAWEI|HarmonyOS|HMSCore|HONOR/i.test(ua);
-    return { isNativeAndroid, isTouch, isMobile, isHuawei, manufacturer, model };
+    return { isNativeAndroid, isTouch, isMobile, isHuawei, manufacturer, model, ua };
   }
 
   function normalizeInsets(raw) {
@@ -104,6 +115,8 @@
   let currentState = null;
   let settleTimer = null;
   let initialized = false;
+  let lastAppliedOrientation = null;
+  let gestureRetryBound = false;
 
   function computeState() {
     const env = detectBasicEnv();
@@ -129,7 +142,7 @@
       screenMode = 'fold-tabletop';
     } else if (
       ((posture === 'FLAT' || posture === 'HALF_OPENED') && minDim >= 520)
-      || (env.isMobile && minDim >= 560 && ratio >= 0.72 && ratio <= 1.48)
+      || (env.isMobile && minDim >= 520 && ratio >= 0.68 && ratio <= 1.50)
     ) {
       screenMode = 'fold-unfolded';
     } else if (env.isMobile && ratio < 0.52) {
@@ -142,11 +155,28 @@
       screenMode = 'tablet';
     }
 
+    const isFoldableDevice = (posture !== 'NORMAL')
+      || screenMode === 'fold-unfolded'
+      || screenMode === 'fold-tabletop'
+      || (isHuawei && isHuaweiFoldableModel(manufacturer, model, env.ua));
+
+    // Rotation-invariant: uses minDim (< 520), never w < h, so locking landscape never oscillates.
+    const autoLandscapeRecommended = !!(
+      env.isMobile
+      && screenMode !== 'fold-unfolded'
+      && screenMode !== 'fold-tabletop'
+      && screenMode !== 'tablet'
+      && !(isHuawei && isFoldableDevice)
+      && minDim < 520
+    );
+
     currentState = {
       isNativeAndroid: env.isNativeAndroid,
       isTouch: env.isTouch,
       isMobile: env.isMobile,
       isHuawei,
+      isFoldableDevice,
+      autoLandscapeRecommended,
       manufacturer,
       model,
       width: w,
@@ -169,10 +199,9 @@
   function shouldShowRotateHint(st) {
     const s = st || currentState || computeState();
     return !!(
-      s.isMobile
-      && s.screenMode !== 'fold-unfolded'
-      && s.screenMode !== 'fold-tabletop'
-      && s.ratio < 0.75
+      s.autoLandscapeRecommended
+      && s.orientationLock !== 'portrait'
+      && s.ratio < 0.85
     );
   }
 
@@ -180,6 +209,63 @@
     for (const fn of listeners) {
       try { fn(st); } catch (e) { /* keep other listeners alive */ }
     }
+  }
+
+  function tryBrowserOrientation(target) {
+    try {
+      const ori = root.screen && root.screen.orientation;
+      if (!ori) return;
+      if (target === 'auto') {
+        if (typeof ori.unlock === 'function') ori.unlock();
+      } else {
+        const lockMode = target === 'portrait' ? 'portrait' : 'landscape';
+        if (typeof ori.lock === 'function') {
+          const p = ori.lock(lockMode);
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      }
+    } catch (e) { /* browsers often block orientation lock outside fullscreen/gesture */ }
+  }
+
+  function bindAutoLandscapeGestureRetry() {
+    if (gestureRetryBound || !root.addEventListener) return;
+    gestureRetryBound = true;
+    const retry = () => {
+      if (lastAppliedOrientation === 'auto-landscape') {
+        tryBrowserOrientation('auto-landscape');
+      }
+      root.removeEventListener('pointerdown', retry, true);
+      root.removeEventListener('touchstart', retry, true);
+      gestureRetryBound = false;
+    };
+    root.addEventListener('pointerdown', retry, true);
+    root.addEventListener('touchstart', retry, true);
+  }
+
+  function applyEffectiveOrientation(st, force) {
+    const s = st || currentState || computeState();
+    let target = 'auto';
+    if (prefs.orientationLock === 'landscape') {
+      target = 'landscape';
+    } else if (prefs.orientationLock === 'portrait') {
+      target = 'portrait';
+    } else if (s.autoLandscapeRecommended) {
+      target = 'auto-landscape';
+    }
+
+    if (!force && target === lastAppliedOrientation) return target;
+    lastAppliedOrientation = target;
+
+    if (root.BalatroNative && typeof root.BalatroNative.setOrientation === 'function') {
+      try {
+        root.BalatroNative.setOrientation(target);
+        return target;
+      } catch (e) { /* fallback to browser API */ }
+    }
+
+    tryBrowserOrientation(target);
+    if (target === 'auto-landscape') bindAutoLandscapeGestureRetry();
+    return target;
   }
 
   function applyLayout(notify = true) {
@@ -191,6 +277,7 @@
       docEl.dataset.hinge = st.hingeOrientation;
       docEl.dataset.mobile = st.isMobile ? '1' : '0';
       docEl.dataset.huawei = st.isHuawei ? '1' : '0';
+      docEl.dataset.foldable = st.isFoldableDevice ? '1' : '0';
 
       const style = docEl.style;
       style.setProperty('--atb-safe-top', st.insets.top + 'px');
@@ -208,35 +295,18 @@
         style.removeProperty('--atb-hinge-height');
       }
     }
+    applyEffectiveOrientation(st, false);
     if (notify) emit(st);
     return st;
-  }
-
-  function applyNativeOrientation(mode) {
-    try {
-      if (root.BalatroNative && typeof root.BalatroNative.setOrientation === 'function') {
-        root.BalatroNative.setOrientation(mode);
-        return;
-      }
-    } catch (e) { /* ignore */ }
-    try {
-      const ori = root.screen && root.screen.orientation;
-      if (!ori) return;
-      if (mode === 'auto') {
-        if (typeof ori.unlock === 'function') ori.unlock();
-      } else if (typeof ori.lock === 'function') {
-        const p = ori.lock(mode);
-        if (p && typeof p.catch === 'function') p.catch(() => {});
-      }
-    } catch (e) { /* browsers often block orientation lock outside fullscreen */ }
   }
 
   function setOrientationLock(mode) {
     const next = ORIENT_CHOICES.includes(mode) ? mode : 'auto';
     prefs.orientationLock = next;
     writePrefStorage(prefs);
-    applyNativeOrientation(next);
-    return applyLayout(true);
+    const st = applyLayout(true);
+    applyEffectiveOrientation(st, true);
+    return st;
   }
 
   function cycleOrientationLock() {
@@ -292,7 +362,6 @@
     if (initialized) return applyLayout(false);
     initialized = true;
     applyLayout(false);
-    if (prefs.orientationLock !== 'auto') applyNativeOrientation(prefs.orientationLock);
     const onResize = () => {
       applyLayout(true);
       clearTimeout(settleTimer);
@@ -313,6 +382,7 @@
     computeState,
     applyLayout,
     shouldShowRotateHint,
+    isHuaweiFoldableModel,
     setOrientationLock,
     cycleOrientationLock,
     toggleTabletop,

@@ -1,6 +1,7 @@
 package com.balatro.mobile
 
 import android.annotation.SuppressLint
+import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Color
@@ -36,6 +37,7 @@ class MainActivity : AppCompatActivity() {
 
     private var pendingExportJson: String? = null
     private var lastBackPressMs: Long = 0L
+    private var userOrientationMode: String = "auto"
 
     private val exportSaveLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -125,7 +127,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        foldableController = FoldableController(this, webView, rootContainer)
+        foldableController = FoldableController(this, webView, rootContainer) { autoLandscape ->
+            if (userOrientationMode == "auto") {
+                val target = if (autoLandscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_USER
+                }
+                if (requestedOrientation != target) requestedOrientation = target
+            }
+        }
         foldableController.start()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -148,6 +159,32 @@ class MainActivity : AppCompatActivity() {
         })
 
         webView.loadUrl("${LocalAssetHandler.ORIGIN}/index.html")
+    }
+
+    fun applyOrientationMode(mode: String) {
+        val target = when (mode) {
+            "landscape" -> {
+                userOrientationMode = "landscape"
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+            "portrait" -> {
+                userOrientationMode = "portrait"
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            }
+            "auto-landscape" -> {
+                userOrientationMode = "auto"
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+            else -> {
+                userOrientationMode = "auto"
+                if (foldableController.shouldAutoLandscape()) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_USER
+                }
+            }
+        }
+        if (requestedOrientation != target) requestedOrientation = target
     }
 
     fun startExportSave(filename: String, jsonContent: String) {

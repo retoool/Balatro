@@ -16,7 +16,8 @@
    - 清单配置 `android.max_aspect=3.0`、`android.notch_support=true`、`EasyGoClient=false`（禁用强制平行视界分屏）以及 `resizeableActivity=true`。
    - 接入 `androidx.window:window:1.3.0` 实时监听 `FoldingFeature` 姿态、铰链方向与像素边界，并同步 `WindowInsetsCompat` 挖孔/安全区：
      - **外屏 / 超宽屏（21:9，Mate X5 / Pocket 2 / Mate XT 单屏）**：安全区避让挖孔，自动支持竖屏与横屏。
-     - **展开态方屏内屏（Mate X / X3 / X5 / X6）**：修复原版 `love.resize` 在 `w/h < 1` 时强制裁剪 `h = w` 的问题，隐藏无效的“横屏体验更佳”提示，完整居中利用大屏。
+     - **展开态方屏内屏（Mate X / X3 / X5 / X6）**：修复原版 `love.resize` 在 `w/h < 1` 时强制裁剪 `h = w` 的问题，自动关闭强制横屏与“横屏体验更佳”提示，完整居中利用大屏。
+     - **智能方向检测**：普通窄屏直板手机自动切换/提示横屏；华为折叠屏（外屏、展开态、悬停态及已识别型号如 `ALT-` / `TAH-` / `TET-` / `PAL-` / `ICL-` / `GRL-` 等）自动保持自由方向，不强制横屏。
      - **悬停态（`HALF_OPENED` + `HORIZONTAL`）**：自动进入分体式桌面控制台（`#tabletop-deck`），上半屏展示游戏、下半屏提供大尺寸触控按键（菜单/返回、取消选牌、大字说明、退出悬停整屏显示）。
      - **开合无缝切换**：声明完整 `configChanges`，折叠/展开切换时不会销毁或重载 WebView，对局状态完全保留。
 

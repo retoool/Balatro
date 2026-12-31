@@ -60,11 +60,7 @@ class BalatroJsBridge(
     @JavascriptInterface
     fun setOrientation(mode: String) {
         activity.runOnUiThread {
-            activity.requestedOrientation = when (mode) {
-                "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                else -> ActivityInfo.SCREEN_ORIENTATION_USER
-            }
+            activity.applyOrientationMode(mode)
         }
     }
 

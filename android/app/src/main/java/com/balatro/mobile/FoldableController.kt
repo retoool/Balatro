@@ -14,19 +14,31 @@ import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * Observes Jetpack WindowManager FoldingFeature and display cutouts/system-bar insets,
  * converting physical pixels to CSS pixels and pushing telemetry into window.ATB_ON_FOLD_STATE.
- * Works across Huawei Mate X / X3 / X5 / X6 / Mate XT / Pocket and standard Android foldables.
+ * Automatically distinguishes Huawei foldables (Mate X / X3 / X5 / X6 / Mate XT / Pocket / Pura X)
+ * from regular narrow phones so regular phones auto-rotate to landscape while foldables stay adaptive.
  */
 class FoldableController(
     private val activity: AppCompatActivity,
     private val webView: WebView,
-    private val rootView: View
+    private val rootView: View,
+    private val onAutoOrientationSuggested: (Boolean) -> Unit = {}
 ) {
+    companion object {
+        private val HUAWEI_FOLD_PREFIXES = listOf(
+            "TAH-", "TET-", "PAL-", "ALT-", "ICL-", "GRL-",
+            "VLI-", "BAL-", "LEM-", "VER-", "TSP-", "PSD-"
+        )
+        private val HUAWEI_FOLD_KEYWORDS = listOf("MATE X", "POCKET", "PURA X")
+    }
+
     private var posture: String = "NORMAL"
     private var hingeOrientation: String = "NONE"
+    private var hasObservedFoldingFeature: Boolean = false
     private var hingeRect: JSONObject? = null
     private var insetsObj: JSONObject = JSONObject()
         .put("top", 0)
@@ -41,12 +53,14 @@ class FoldableController(
             windowInsets
         }
         ViewCompat.requestApplyInsets(rootView)
+        onAutoOrientationSuggested(shouldAutoLandscape())
 
         val tracker = WindowInfoTracker.getOrCreate(activity)
         activity.lifecycleScope.launch {
             activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 tracker.windowLayoutInfo(activity).collect { layoutInfo ->
                     updateLayoutInfo(layoutInfo)
+                    onAutoOrientationSuggested(shouldAutoLandscape())
                     emitState()
                 }
             }
@@ -55,7 +69,32 @@ class FoldableController(
 
     fun refresh() {
         ViewCompat.getRootWindowInsets(rootView)?.let { updateInsets(it) }
+        onAutoOrientationSuggested(shouldAutoLandscape())
         emitState()
+    }
+
+    fun isHuaweiFoldableDevice(): Boolean {
+        if (hasObservedFoldingFeature) return true
+        val manufacturer = (Build.MANUFACTURER ?: "").uppercase(Locale.US)
+        val brand = (Build.BRAND ?: "").uppercase(Locale.US)
+        val isHuawei = manufacturer.contains("HUAWEI") || manufacturer.contains("HONOR")
+            || brand.contains("HUAWEI") || brand.contains("HONOR")
+        if (!isHuawei) return false
+
+        val model = (Build.MODEL ?: "").uppercase(Locale.US)
+        return HUAWEI_FOLD_PREFIXES.any { model.startsWith(it) }
+            || HUAWEI_FOLD_KEYWORDS.any { model.contains(it) }
+    }
+
+    /**
+     * Returns true ONLY for regular non-foldable narrow phones (smallestScreenWidthDp < 520).
+     * Huawei foldables (cover screen, unfolded square inner screen, or hover mode) always return false.
+     */
+    fun shouldAutoLandscape(): Boolean {
+        if (posture != "NORMAL") return false
+        if (isHuaweiFoldableDevice()) return false
+        val swDp = activity.resources.configuration.smallestScreenWidthDp
+        return swDp in 1 until 520
     }
 
     private fun updateInsets(windowInsets: WindowInsetsCompat) {
@@ -80,6 +119,7 @@ class FoldableController(
             return
         }
 
+        hasObservedFoldingFeature = true
         posture = when (feature.state) {
             FoldingFeature.State.HALF_OPENED -> "HALF_OPENED"
             FoldingFeature.State.FLAT -> "FLAT"

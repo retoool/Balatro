@@ -1,115 +1,77 @@
-/* Page chrome around the game canvas: toolbar (menu / unhighlight / orientation / big text / DPR /
- * fullscreen / save export & import / about), Huawei foldable tabletop hover deck,
- * fun.aitobox.com platform badge + easter egg, error overlay and the orientation hint. */
+/* Page chrome around the game canvas: toolbar (menu / unhighlight / smart orientation / big text / DPR /
+ * fullscreen / save export & import), Huawei foldable tabletop hover deck, error overlay and orientation hint. */
 (function (root) {
   'use strict';
   const ATB = root.ATB = root.ATB || {};
   const GAME_ID = 'atb_balatro';
   const SAVE_VERSION = '1.0.0';
-  const PORTAL = 'https://fun.aitobox.com';
 
   const I18N = {
     'en': {
-      fs: 'Fullscreen', exp: 'Export save', imp: 'Import save', about: 'About',
+      fs: 'Fullscreen', exp: 'Export save', imp: 'Import save',
       ok: 'Save imported - game restarted', bad: 'Invalid save file - nothing was changed', saved: 'Save exported',
       storage: 'Local storage is full or blocked - progress may not survive closing the app (use Export save)',
       lost: 'Graphics context lost',
-      egg: 'Easter Egg Discovered! This game was automatically reverse-engineered and ported by the atb-game-porting skill powered by fun.aitobox.com',
       rotate: 'Rotate your device for the best experience', dismiss: 'Dismiss', err: 'Something went wrong', reload: 'Reload', close: 'Close',
-      note: 'Original game by LocalThunk / Playstack. Web/Android port runs the original game logic.',
       pause: 'Menu / Back', unhighlight: 'Unselect cards',
-      orient_auto: 'Orientation: Auto', orient_landscape: 'Orientation: Landscape', orient_portrait: 'Orientation: Portrait',
+      orient_auto: 'Orientation: Smart Auto', orient_landscape: 'Orientation: Landscape', orient_portrait: 'Orientation: Portrait',
       bigtext: 'Large tooltip text', bigtext_on: 'Large tooltips ON', bigtext_off: 'Large tooltips OFF',
       dpr: 'Render quality', tabletop_exit: 'Full Screen', tabletop_badge: 'Hover Mode',
-      storage_label: 'Storage', storage_sqlite: 'SQLite', storage_ls: 'LocalStorage', storage_mem: 'Memory',
-      mode_label: 'Display', mode_desktop: 'Desktop', mode_tablet: 'Tablet',
-      mode_phone_landscape: 'Phone (Landscape)', mode_phone_portrait: 'Phone (Portrait)',
-      mode_fold_cover: 'Foldable Cover', mode_fold_unfolded: 'Foldable Unfolded', mode_fold_tabletop: 'Foldable Hover',
     },
     'zh-CN': {
-      fs: '全屏', exp: '导出存档', imp: '导入存档', about: '关于',
+      fs: '全屏', exp: '导出存档', imp: '导入存档',
       ok: '存档已导入，游戏已重启', bad: '存档文件无效，未做任何更改', saved: '存档已导出',
       storage: '本地存储已满或写入失败，关闭应用后进度可能丢失（请使用导出存档）',
       lost: '图形上下文丢失',
-      egg: '彩蛋被发现了！本游戏由 atb-game-porting 技能借助 fun.aitobox.com 自动逆向并移植',
       rotate: '横屏体验更佳', dismiss: '知道了', err: '出错了', reload: '重新加载', close: '关闭',
-      note: '原作：LocalThunk / Playstack。网页/安卓版直接运行原版游戏逻辑。',
       pause: '菜单 / 返回', unhighlight: '取消选牌',
-      orient_auto: '方向：自动', orient_landscape: '方向：锁定横屏', orient_portrait: '方向：锁定竖屏',
+      orient_auto: '方向：自动检测（普通手机横屏/折叠屏自适应）', orient_landscape: '方向：锁定横屏', orient_portrait: '方向：锁定竖屏',
       bigtext: '大字说明', bigtext_on: '大字说明已开启', bigtext_off: '大字说明已关闭',
       dpr: '画质倍率', tabletop_exit: '整屏显示', tabletop_badge: '悬停模式',
-      storage_label: '存储引擎', storage_sqlite: 'SQLite 本地数据库', storage_ls: '浏览器 LocalStorage', storage_mem: '内存临时存储',
-      mode_label: '显示形态', mode_desktop: '桌面', mode_tablet: '平板',
-      mode_phone_landscape: '手机横屏', mode_phone_portrait: '手机竖屏',
-      mode_fold_cover: '折叠屏外屏', mode_fold_unfolded: '折叠屏展开态', mode_fold_tabletop: '折叠屏悬停态',
     },
     'ja': {
-      fs: '全画面', exp: 'セーブを書き出す', imp: 'セーブを読み込む', about: '情報',
+      fs: '全画面', exp: 'セーブを書き出す', imp: 'セーブを読み込む',
       ok: 'セーブを読み込み、ゲームを再起動しました', bad: '無効なセーブファイルです', saved: 'セーブを書き出しました',
       storage: '保存領域がいっぱいか無効です。進行状況が失われる可能性があります',
       lost: 'グラフィックスコンテキストが失われました',
-      egg: 'イースターエッグ発見！このゲームは fun.aitobox.com の atb-game-porting スキルで自動的に解析・移植されました',
       rotate: '横向きでお楽しみください', dismiss: '閉じる', err: 'エラーが発生しました', reload: '再読み込み', close: '閉じる',
-      note: '原作：LocalThunk / Playstack。',
       pause: 'メニュー', unhighlight: '選択解除',
-      orient_auto: '画面回転：自動', orient_landscape: '画面回転：横固定', orient_portrait: '画面回転：縦固定',
+      orient_auto: '画面回転：自動判定', orient_landscape: '画面回転：横固定', orient_portrait: '画面回転：縦固定',
       bigtext: '大きい説明文字', bigtext_on: '大きい説明文字 ON', bigtext_off: '大きい説明文字 OFF',
       dpr: '画質倍率', tabletop_exit: '全画面表示', tabletop_badge: 'ホバーモード',
-      storage_label: '保存', storage_sqlite: 'SQLite', storage_ls: 'LocalStorage', storage_mem: 'メモリ',
-      mode_label: '表示', mode_desktop: 'デスクトップ', mode_tablet: 'タブレット',
-      mode_phone_landscape: 'スマホ横', mode_phone_portrait: 'スマホ縦',
-      mode_fold_cover: '折りたたみ外画面', mode_fold_unfolded: '折りたたみ展開', mode_fold_tabletop: '折りたたみホバー',
     },
     'fr': {
-      fs: 'Plein écran', exp: 'Exporter la sauvegarde', imp: 'Importer la sauvegarde', about: 'À propos',
+      fs: 'Plein écran', exp: 'Exporter la sauvegarde', imp: 'Importer la sauvegarde',
       ok: 'Sauvegarde importée, jeu redémarré', bad: 'Fichier invalide, rien n’a été modifié', saved: 'Sauvegarde exportée',
       storage: 'Stockage plein ou bloqué : la progression risque d’être perdue',
       lost: 'Contexte graphique perdu',
-      egg: 'Easter egg découvert ! Ce jeu a été rétro-conçu et porté automatiquement par la compétence atb-game-porting de fun.aitobox.com',
       rotate: 'Tournez l’appareil pour une meilleure expérience', dismiss: 'Fermer', err: 'Une erreur est survenue', reload: 'Recharger', close: 'Fermer',
-      note: 'Jeu original par LocalThunk / Playstack.',
       pause: 'Menu', unhighlight: 'Désélectionner',
-      orient_auto: 'Orientation : Auto', orient_landscape: 'Orientation : Paysage', orient_portrait: 'Orientation : Portrait',
+      orient_auto: 'Orientation : Auto intelligent', orient_landscape: 'Orientation : Paysage', orient_portrait: 'Orientation : Portrait',
       bigtext: 'Texte agrandi', bigtext_on: 'Texte agrandi ON', bigtext_off: 'Texte agrandi OFF',
       dpr: 'Qualité DPR', tabletop_exit: 'Plein écran', tabletop_badge: 'Mode posé',
-      storage_label: 'Stockage', storage_sqlite: 'SQLite', storage_ls: 'LocalStorage', storage_mem: 'Mémoire',
-      mode_label: 'Affichage', mode_desktop: 'Bureau', mode_tablet: 'Tablette',
-      mode_phone_landscape: 'Mobile paysage', mode_phone_portrait: 'Mobile portrait',
-      mode_fold_cover: 'Écran externe', mode_fold_unfolded: 'Déplié', mode_fold_tabletop: 'Mode posé',
     },
     'de': {
-      fs: 'Vollbild', exp: 'Spielstand exportieren', imp: 'Spielstand importieren', about: 'Info',
+      fs: 'Vollbild', exp: 'Spielstand exportieren', imp: 'Spielstand importieren',
       ok: 'Spielstand importiert, Spiel neu gestartet', bad: 'Ungültige Datei – nichts wurde geändert', saved: 'Spielstand exportiert',
       storage: 'Speicher voll oder gesperrt – Fortschritt geht eventuell verloren',
       lost: 'Grafikkontext verloren',
-      egg: 'Easter Egg entdeckt! Dieses Spiel wurde automatisch mit dem atb-game-porting-Skill von fun.aitobox.com analysiert und portiert',
       rotate: 'Gerät drehen für das beste Erlebnis', dismiss: 'Schließen', err: 'Es ist ein Fehler aufgetreten', reload: 'Neu laden', close: 'Schließen',
-      note: 'Originalspiel von LocalThunk / Playstack.',
       pause: 'Menü', unhighlight: 'Auswahl aufheben',
-      orient_auto: 'Ausrichtung: Auto', orient_landscape: 'Ausrichtung: Quer', orient_portrait: 'Ausrichtung: Hoch',
+      orient_auto: 'Ausrichtung: Smart Auto', orient_landscape: 'Ausrichtung: Quer', orient_portrait: 'Ausrichtung: Hoch',
       bigtext: 'Große Texte', bigtext_on: 'Große Texte AN', bigtext_off: 'Große Texte AUS',
       dpr: 'Qualität DPR', tabletop_exit: 'Vollbild', tabletop_badge: 'Tischmodus',
-      storage_label: 'Speicher', storage_sqlite: 'SQLite', storage_ls: 'LocalStorage', storage_mem: 'RAM',
-      mode_label: 'Ansicht', mode_desktop: 'Desktop', mode_tablet: 'Tablet',
-      mode_phone_landscape: 'Handy quer', mode_phone_portrait: 'Handy hoch',
-      mode_fold_cover: 'Außendisplay', mode_fold_unfolded: 'Aufgeklappt', mode_fold_tabletop: 'Tischmodus',
     },
     'es': {
-      fs: 'Pantalla completa', exp: 'Exportar partida', imp: 'Importar partida', about: 'Acerca de',
+      fs: 'Pantalla completa', exp: 'Exportar partida', imp: 'Importar partida',
       ok: 'Partida importada, juego reiniciado', bad: 'Archivo no válido: no se cambió nada', saved: 'Partida exportada',
       storage: 'Almacenamiento lleno o bloqueado: se puede perder el progreso',
       lost: 'Contexto gráfico perdido',
-      egg: '¡Huevo de Pascua descubierto! Este juego fue portado automáticamente con la habilidad atb-game-porting de fun.aitobox.com',
       rotate: 'Gira el dispositivo para una mejor experiencia', dismiss: 'Cerrar', err: 'Algo salió mal', reload: 'Recargar', close: 'Cerrar',
-      note: 'Juego original de LocalThunk / Playstack.',
       pause: 'Menú', unhighlight: 'Deseleccionar',
-      orient_auto: 'Orientación: Auto', orient_landscape: 'Orientación: Horizontal', orient_portrait: 'Orientación: Vertical',
+      orient_auto: 'Orientación: Auto inteligente', orient_landscape: 'Orientación: Horizontal', orient_portrait: 'Orientación: Vertical',
       bigtext: 'Texto grande', bigtext_on: 'Texto grande ON', bigtext_off: 'Texto grande OFF',
       dpr: 'Calidad DPR', tabletop_exit: 'Pantalla completa', tabletop_badge: 'Modo mesa',
-      storage_label: 'Almacenamiento', storage_sqlite: 'SQLite', storage_ls: 'LocalStorage', storage_mem: 'Memoria',
-      mode_label: 'Pantalla', mode_desktop: 'Escritorio', mode_tablet: 'Tableta',
-      mode_phone_landscape: 'Móvil horizontal', mode_phone_portrait: 'Móvil vertical',
-      mode_fold_cover: 'Pantalla externa', mode_fold_unfolded: 'Desplegado', mode_fold_tabletop: 'Modo mesa',
     },
   };
 
@@ -137,25 +99,6 @@
     document.body.appendChild(t);
     setTimeout(() => t.classList.add('show'), 10);
     setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 2600);
-  }
-
-  function modeLabel(mode) {
-    const key = 'mode_' + String(mode || 'desktop').replace(/-/g, '_');
-    return T(key);
-  }
-
-  function storageSummary(rt) {
-    const store = rt && rt.host && rt.host.fsStore;
-    if (!store) return T('storage_mem');
-    const st = typeof store.stats === 'function' ? store.stats() : { engine: store.engine || 'localStorage', fileCount: store.map.size, totalBytes: 0 };
-    const kb = (Math.max(0, st.totalBytes || 0) / 1024).toFixed(1);
-    if (st.engine === 'sqlite') {
-      return T('storage_sqlite') + ' · ' + (st.dbName || 'balatro_saves.db') + ' (' + st.fileCount + ' / ' + kb + ' KB)';
-    }
-    if (st.engine === 'localStorage') {
-      return T('storage_ls') + ' (' + st.fileCount + ' / ' + kb + ' KB)';
-    }
-    return T('storage_mem') + ' (' + st.fileCount + ')';
   }
 
   function shortStorageTag(rt) {
@@ -213,36 +156,7 @@
     return true;
   }
 
-  /* ---------------------------------------------------------------- about / easter egg */
-  function showAbout(egg, rt) {
-    if (document.getElementById('atb-about')) return;
-    const close = () => { const n = document.getElementById('atb-about'); if (n) n.remove(); };
-    const fold = root.ATBFoldable ? root.ATBFoldable.getState() : null;
-    const metaNodes = [];
-    if (rt) {
-      metaNodes.push(el('div', { class: 'atb-meta', text: T('storage_label') + ': ' + storageSummary(rt) }));
-    }
-    if (fold) {
-      const prefix = fold.isHuawei ? 'HUAWEI · ' : '';
-      const modeText = prefix + modeLabel(fold.screenMode) + (fold.model ? ' (' + fold.model + ')' : '');
-      metaNodes.push(el('div', { class: 'atb-meta', text: T('mode_label') + ': ' + modeText }));
-    }
-    const m = el('div', { id: 'atb-about', class: 'atb-modal', on: { click: (e) => { if (e.target.id === 'atb-about') close(); } } }, [
-      el('div', { class: 'atb-card' }, [
-        el('div', { class: 'atb-title', text: egg ? '🎉 ' + T('egg').split('!')[0].split('！')[0] + (T('egg').includes('！') ? '！' : '!') : 'Balatro · Mobile' }),
-        el('p', { text: egg ? T('egg') : T('note') }),
-        ...metaNodes,
-        el('p', {}, [el('a', { href: PORTAL, target: '_blank', rel: 'noopener noreferrer', text: '🎮 Powered by fun.aitobox.com' })]),
-        el('button', { text: T('close'), on: { click: close } }),
-      ]),
-    ]);
-    document.body.appendChild(m);
-  }
-
-  function banner() {
-    console.log('%c🎮 Ported with atb-game-porting skill | Powered by fun.aitobox.com (' + PORTAL + ')',
-      'background:#111827;color:#38bdf8;padding:6px 12px;border-radius:6px;font-weight:bold;');
-  }
+  function banner() {}
 
   /* ---------------------------------------------------------------- chrome */
   function buildChrome(rt, restart) {
@@ -251,11 +165,6 @@
     const file = el('input', { type: 'file', accept: '.json,application/json', style: 'display:none', on: { change: (e) => {
       const f = e.target.files && e.target.files[0]; if (!f) return;
       const r = new FileReader(); r.onload = () => importSave(rt, String(r.result), restart); r.readAsText(f); e.target.value = '';
-    } } });
-    let eggClicks = 0, eggTimer = null;
-    const badge = el('a', { class: 'atb-badge', href: PORTAL, target: '_blank', rel: 'noopener noreferrer', text: '🎮 fun.aitobox.com', title: 'Powered by fun.aitobox.com', on: { click: (e) => {
-      eggClicks++; clearTimeout(eggTimer); eggTimer = setTimeout(() => { eggClicks = 0; }, 1800);
-      if (eggClicks >= 3) { e.preventDefault(); eggClicks = 0; showAbout(true, rt); }
     } } });
     const mk = (label, title, fn) => el('button', { class: 'atb-btn', text: label, title, 'aria-label': title, on: { click: fn } });
 
@@ -311,8 +220,6 @@
           file.click();
         }
       }),
-      mk('ℹ', T('about'), () => showAbout(false, rt)),
-      badge,
     ]);
     const bar = el('div', { class: 'atb-bar' }, [
       tools,
@@ -374,7 +281,7 @@
       if (!h.isConnected) return;
       const show = root.ATBFoldable && typeof root.ATBFoldable.shouldShowRotateHint === 'function'
         ? root.ATBFoldable.shouldShowRotateHint()
-        : (window.innerHeight > window.innerWidth * 1.1);
+        : false;
       h.style.display = show ? 'block' : 'none';
     };
     window.addEventListener('resize', upd);
@@ -393,5 +300,5 @@
     document.body.appendChild(m);
   }
 
-  ATB.ui = { buildChrome, buildTabletopDeck, orientationHint, errorOverlay, banner, showAbout, exportSave, importSave, toast, T };
+  ATB.ui = { buildChrome, buildTabletopDeck, orientationHint, errorOverlay, banner, exportSave, importSave, toast, T };
 })(typeof window !== 'undefined' ? window : globalThis);
