@@ -223,6 +223,9 @@
     syncButtons();
     if (root.ATBFoldable) root.ATBFoldable.onChange(syncButtons);
 
+    const fsBtn = mk('⛶', T('fs'), () => toggleFullscreen(document.documentElement));
+    fsBtn.setAttribute('data-atb-fs-btn', '1');
+
     const tools = el('div', { class: 'atb-tools' }, [
       mk('⏸', T('pause'), () => rt.pressEscape()),
       mk('✕', T('unhighlight'), () => rt.unhighlightHand()),
@@ -230,7 +233,7 @@
       bigTextBtn,
       mobileLayoutBtn,
       dprBtn,
-      mk('⛶', T('fs'), () => toggleFullscreen(rt.container.parentElement || document.documentElement)),
+      fsBtn,
       mk('⬇', T('exp'), () => exportSave(rt)),
       mk('⬆', T('imp'), () => {
         if (root.BalatroNative && typeof root.BalatroNative.requestImportSave === 'function') {
@@ -245,6 +248,7 @@
       mk('⋯', '', () => { bar.classList.toggle('open'); }),
     ]);
     mountRoot().appendChild(bar); document.body.appendChild(file);
+    setupAutoFullscreen(rt);
     return bar;
   }
 
@@ -286,22 +290,118 @@
     return deck;
   }
 
+  let userExitedFs = false;
+
+  function isFullscreen() {
+    const d = document;
+    return !!(d && (d.fullscreenElement || d.webkitFullscreenElement));
+  }
+
+  function requestFs(target) {
+    const elTarget = target || (document && document.documentElement);
+    if (!elTarget || isFullscreen()) return Promise.resolve(false);
+    const fn = elTarget.requestFullscreen || elTarget.webkitRequestFullscreen;
+    if (!fn) return Promise.resolve(false);
+    const onGranted = () => {
+      if (root.ATBFoldable && typeof root.ATBFoldable.setOrientationLock === 'function') {
+        root.ATBFoldable.setOrientationLock(root.ATBFoldable.state.orientationLock);
+      }
+      return true;
+    };
+    try {
+      const p = elTarget.requestFullscreen ? elTarget.requestFullscreen({ navigationUI: 'hide' }) : elTarget.webkitRequestFullscreen();
+      if (p && typeof p.then === 'function') {
+        return p.then(onGranted, () => false);
+      }
+      return Promise.resolve(onGranted());
+    } catch (e) {
+      try {
+        const p2 = fn.call(elTarget);
+        if (p2 && typeof p2.then === 'function') return p2.then(onGranted, () => false);
+        return Promise.resolve(onGranted());
+      } catch (err) {
+        return Promise.resolve(false);
+      }
+    }
+  }
+
   function toggleFullscreen(target) {
     const d = document;
-    if (d.fullscreenElement || d.webkitFullscreenElement) { (d.exitFullscreen || d.webkitExitFullscreen).call(d); return; }
-    const fn = target.requestFullscreen || target.webkitRequestFullscreen;
-    if (fn) {
-      try {
-        const p = fn.call(target);
-        if (p && typeof p.then === 'function') {
-          p.then(() => {
-            if (root.ATBFoldable && typeof root.ATBFoldable.setOrientationLock === 'function') {
-              root.ATBFoldable.setOrientationLock(root.ATBFoldable.state.orientationLock);
-            }
-          }).catch(() => {});
-        }
-      } catch (e) { /* ignore */ }
+    if (isFullscreen()) {
+      userExitedFs = true;
+      const exit = d.exitFullscreen || d.webkitExitFullscreen;
+      if (exit) { try { const p = exit.call(d); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (e) { /* ignore */ } }
+      return;
     }
+    userExitedFs = false;
+    requestFs(target || d.documentElement);
+  }
+
+  function setupAutoFullscreen(rt) {
+    const st = root.ATBFoldable && root.ATBFoldable.state;
+    if (!st || !st.isMobile || st.isNativeAndroid) return;
+    const docEl = document && document.documentElement;
+    if (!docEl || !(docEl.requestFullscreen || docEl.webkitRequestFullscreen)) return;
+
+    let wasFs = isFullscreen();
+    let attempts = 0;
+    let inFlight = false;
+    let bound = false;
+
+    const removeListeners = () => {
+      if (!bound || !root.removeEventListener) return;
+      bound = false;
+      root.removeEventListener('touchend', onGesture, true);
+      root.removeEventListener('click', onGesture, true);
+    };
+
+    const onFsChange = () => {
+      const nowFs = isFullscreen();
+      if (wasFs && !nowFs) {
+        userExitedFs = true;
+        removeListeners();
+      } else if (nowFs) {
+        removeListeners();
+      }
+      wasFs = nowFs;
+      if (root.ATBFoldable && typeof root.ATBFoldable.applyLayout === 'function') {
+        root.ATBFoldable.applyLayout(true);
+      }
+      if (rt && typeof rt.fit === 'function') rt.fit(true);
+    };
+
+    const onGesture = (e) => {
+      if (userExitedFs || isFullscreen()) { removeListeners(); return; }
+      if (e && e.target && typeof e.target.closest === 'function' && e.target.closest('[data-atb-fs-btn]')) return;
+      if (inFlight || attempts >= 4) return;
+      inFlight = true;
+      attempts++;
+      requestFs(docEl).then((ok) => {
+        inFlight = false;
+        if (ok || isFullscreen() || attempts >= 4) {
+          removeListeners();
+          if (ok && rt && typeof rt.fit === 'function') rt.fit(true);
+        }
+      });
+    };
+
+    if (document.addEventListener) {
+      document.addEventListener('fullscreenchange', onFsChange);
+      document.addEventListener('webkitfullscreenchange', onFsChange);
+    }
+
+    // Attempt once on load (succeeds in permissive WebViews/kiosks); otherwise retry on first gesture.
+    requestFs(docEl).then((ok) => {
+      if (ok) {
+        if (rt && typeof rt.fit === 'function') rt.fit(true);
+        return;
+      }
+      if (!userExitedFs && !isFullscreen() && !bound && root.addEventListener) {
+        bound = true;
+        root.addEventListener('touchend', onGesture, { capture: true, passive: true });
+        root.addEventListener('click', onGesture, { capture: true, passive: true });
+      }
+    });
   }
 
   function orientationHint() {
@@ -330,5 +430,5 @@
     mountRoot().appendChild(m);
   }
 
-  ATB.ui = { buildChrome, buildTabletopDeck, orientationHint, errorOverlay, banner, exportSave, importSave, toast, T };
+  ATB.ui = { buildChrome, buildTabletopDeck, setupAutoFullscreen, orientationHint, errorOverlay, banner, exportSave, importSave, toast, T };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -111,6 +111,10 @@
       };
       root.addEventListener('resize', scheduleFit);
       root.addEventListener('orientationchange', scheduleFit);
+      if (document && document.addEventListener) {
+        document.addEventListener('fullscreenchange', scheduleFit);
+        document.addEventListener('webkitfullscreenchange', scheduleFit);
+      }
       if (root.visualViewport) root.visualViewport.addEventListener('resize', scheduleFit);
       if (root.ATBFoldable && typeof root.ATBFoldable.onChange === 'function') {
         root.ATBFoldable.onChange(() => scheduleFit());
