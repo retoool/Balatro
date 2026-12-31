@@ -84,7 +84,28 @@ do
     if ATB_IS_MOBILE and ATB_IS_MOBILE() then return true end
     local w = (G and G.__atb_win_w) or 0
     local h = (G and G.__atb_win_h) or 999
-    return h <= 520 and (w / math.max(1, h)) > 1.80
+    if w > 0 and h > 0 then
+      local ratio = w / h
+      if h <= 640 and ratio > 1.80 then return true end
+      if math.min(w, h) <= 840 and ratio <= 1.25 then return true end
+    end
+    return false
+  end
+
+  local function sync_mobile_ergonomics(mobile_mode)
+    if not G then return end
+    local card_h = G.CARD_H or 2.751
+    if mobile_mode then
+      G.MIN_CLICK_DIST = 1.8
+      G.COLLISION_BUFFER = 0.14
+      G.HIGHLIGHT_H = 0.28 * card_h
+      G.F_MOBILE_UI = (ATB_MOBILE_BIG_TEXT and ATB_MOBILE_BIG_TEXT()) or false
+    else
+      G.MIN_CLICK_DIST = 0.9
+      G.COLLISION_BUFFER = 0.05
+      G.HIGHLIGHT_H = 0.2 * card_h
+      G.F_MOBILE_UI = false
+    end
   end
 
   local function sync_cards_scale(scale)
@@ -812,8 +833,10 @@ do
     local raw_create_UIBox_HUD = create_UIBox_HUD
     create_UIBox_HUD = function(...)
       if not is_mobile_mode() then
+        G.__atb_hud_mobile = false
         return raw_create_UIBox_HUD(...)
       end
+      G.__atb_hud_mobile = true
       local scale = 0.4
       local stake_sprite = get_stake_sprite(G.GAME.stake or 1, 0.5)
       local spacing = 0.13
@@ -999,6 +1022,58 @@ do
     end
   end
 
+  local function rebuild_hud_if_needed(mobile_mode)
+    if not G or G.STAGE ~= G.STAGES.RUN or not G.HUD then return end
+    if G.__atb_hud_mobile == mobile_mode then return end
+    if type(create_UIBox_HUD) ~= 'function' or not UIBox then return end
+    local test_hud = G.HUD
+    if type(test_hud.get_UIE_by_ID) ~= 'function' then return end
+
+    local old_blind_offset_y = (G.HUD_blind and G.HUD_blind.alignment and G.HUD_blind.alignment.offset and G.HUD_blind.alignment.offset.y) or -10
+    pcall(G.HUD.remove, G.HUD)
+    G.HUD = UIBox{
+      definition = create_UIBox_HUD(),
+      config = { align = 'cli', offset = { x = -0.7, y = 0 }, major = G.ROOM_ATTACH },
+    }
+    if not G.HUD or type(G.HUD.get_UIE_by_ID) ~= 'function' then return end
+
+    local row_blind = G.HUD:get_UIE_by_ID('row_blind')
+    if G.HUD_blind and row_blind then
+      if type(G.HUD_blind.set_role) == 'function' then
+        pcall(G.HUD_blind.set_role, G.HUD_blind, { major = row_blind })
+      elseif G.HUD_blind.role then
+        G.HUD_blind.role.major = row_blind
+      end
+      if G.HUD_blind.alignment then
+        G.HUD_blind.alignment.offset = G.HUD_blind.alignment.offset or { x = 0, y = old_blind_offset_y }
+        G.HUD_blind.alignment.offset.y = old_blind_offset_y
+        G.HUD_blind.alignment.prev_type = nil
+      end
+      safe_call(G.HUD_blind, 'align_to_major')
+      safe_call(G.HUD_blind, 'recalculate')
+    end
+
+    G.hand_text_area = {
+      chips = G.HUD:get_UIE_by_ID('hand_chips'),
+      mult = G.HUD:get_UIE_by_ID('hand_mult'),
+      ante = G.HUD:get_UIE_by_ID('ante_UI_count'),
+      round = G.HUD:get_UIE_by_ID('round_UI_count'),
+      chip_total = G.HUD:get_UIE_by_ID('hand_chip_total'),
+      handname = G.HUD:get_UIE_by_ID('hand_name'),
+      hand_level = G.HUD:get_UIE_by_ID('hand_level'),
+      game_chips = G.HUD:get_UIE_by_ID('chip_UI_count'),
+      blind_chips = G.HUD_blind and G.HUD_blind:get_UIE_by_ID('HUD_blind_count') or nil,
+      blind_spacer = G.HUD:get_UIE_by_ID('blind_spacer'),
+    }
+
+    if G.deck and G.deck.children and G.deck.children.view_deck then
+      if type(G.deck.children.view_deck.remove) == 'function' then
+        pcall(G.deck.children.view_deck.remove, G.deck.children.view_deck)
+      end
+      G.deck.children.view_deck = nil
+    end
+  end
+
   function ATB_APPLY_MOBILE_LAYOUT()
     if not G or not G.window_prev or not G.TILESIZE or not G.TILESCALE then return end
     local w = G.__atb_win_w or (love.graphics and love.graphics.getWidth and love.graphics.getWidth()) or G.window_prev.w
@@ -1010,6 +1085,9 @@ do
     local vis_w = w / unit_px
     local mobile_mode = is_mobile_mode()
     local wide_mobile = mobile_mode and vis_w > 22.8
+
+    sync_mobile_ergonomics(mobile_mode)
+    rebuild_hud_if_needed(mobile_mode)
 
     local prev_dims = {}
     for _, area in ipairs({G.hand, G.jokers, G.consumeables, G.deck}) do
@@ -1106,7 +1184,7 @@ do
         if G.hand and G.hand.T then
           G.hand.T.w = 6 * G.CARD_W
           G.hand.T.x = G.TILE_W - G.hand.T.w - 2.85
-          G.hand.T.y = G.TILE_H - G.hand.T.h
+          G.hand.T.y = G.TILE_H - G.hand.T.h - (mobile_mode and 0.25 or 0)
         end
         if G.play and G.play.T and G.hand and G.hand.T then
           G.play.T.w = 5.3 * G.CARD_W
@@ -1169,6 +1247,15 @@ do
         reset_area_uibox(area)
       end
     end
+
+    if mobile_mode and G.deck and G.deck.children and G.deck.children.view_deck then
+      if type(G.deck.children.view_deck.remove) == 'function' then
+        pcall(G.deck.children.view_deck.remove, G.deck.children.view_deck)
+      end
+      G.deck.children.view_deck = nil
+    end
+
+    sync_cards_scale(mobile_mode and MOBILE_CARD_VISUAL_SCALE or DESKTOP_CARD_VISUAL_SCALE)
   end
 
   -- Override love.resize so portrait phones and square Huawei foldable inner screens (w/h < 1,
@@ -1183,7 +1270,7 @@ do
 
     local ratio = w / h
     local mobile_wide = is_mobile_mode() and ratio > 1.80
-    local mobile_narrow = (ratio < G.window_prev.orig_ratio) and ((ATB_IS_MOBILE and ATB_IS_MOBILE()) or w <= 900)
+    local mobile_narrow = (ratio < G.window_prev.orig_ratio) and (is_mobile_mode() or w <= 900)
 
     if ratio < G.window_prev.orig_ratio then
       local fit_factor = mobile_narrow and (22.0 / 21.15) or 1

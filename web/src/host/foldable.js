@@ -9,6 +9,7 @@
   const PREF_KEY = 'atb_mobile_prefs';
   const DPR_CHOICES = [1, 1.5, 2];
   const ORIENT_CHOICES = ['auto', 'landscape', 'portrait'];
+  const MOBILE_LAYOUT_CHOICES = ['auto', 'on', 'off'];
   const HUAWEI_FOLD_MODEL_RE = /(mate\s*x|pocket|pura\s*x|\b(tah|tet|pal|alt|icl|grl|vli|bal|lem|ver|tsp|psd)-)/i;
 
   function readPrefStorage() {
@@ -55,8 +56,10 @@
     const isTouch = ('ontouchstart' in root) || maxTouch > 0;
     const sw = (root.screen && root.screen.width) || root.innerWidth || 1280;
     const sh = (root.screen && root.screen.height) || root.innerHeight || 720;
+    const vw = root.innerWidth || (root.document && root.document.documentElement && root.document.documentElement.clientWidth) || sw;
+    const vh = root.innerHeight || (root.document && root.document.documentElement && root.document.documentElement.clientHeight) || sh;
     const isMobile = isNativeAndroid
-      || (isTouch && Math.min(sw, sh) <= 1024)
+      || (isTouch && (Math.min(vw, vh) <= 1024 || Math.min(sw, sh) <= 1024))
       || /Android|iPhone|iPad|Mobile|HarmonyOS|HMSCore/i.test(ua);
     let manufacturer = '';
     let model = '';
@@ -100,6 +103,9 @@
     orientationLock: ORIENT_CHOICES.includes(savedPrefs.orientationLock) ? savedPrefs.orientationLock : 'auto',
     dprCap: DPR_CHOICES.includes(savedPrefs.dprCap) ? savedPrefs.dprCap : (baseEnv.isMobile ? 1.5 : 2),
     mobileBigText: typeof savedPrefs.mobileBigText === 'boolean' ? savedPrefs.mobileBigText : baseEnv.isMobile,
+    mobileLayoutMode: MOBILE_LAYOUT_CHOICES.includes(savedPrefs.mobileLayoutMode)
+      ? savedPrefs.mobileLayoutMode
+      : (root.ATB_MOBILE_PAGE ? 'on' : 'auto'),
   };
 
   const telemetry = {
@@ -170,10 +176,18 @@
       && minDim < 520
     );
 
+    const mobileLayout = prefs.mobileLayoutMode === 'on'
+      ? true
+      : (prefs.mobileLayoutMode === 'off'
+        ? false
+        : !!(env.isMobile || (minDim <= 840 && ratio <= 1.25) || (h <= 640 && ratio > 1.80)));
+
     currentState = {
       isNativeAndroid: env.isNativeAndroid,
       isTouch: env.isTouch,
       isMobile: env.isMobile,
+      mobileLayout,
+      mobileLayoutMode: prefs.mobileLayoutMode,
       isHuawei,
       isFoldableDevice,
       autoLandscapeRecommended,
@@ -276,6 +290,7 @@
       docEl.dataset.posture = st.posture;
       docEl.dataset.hinge = st.hingeOrientation;
       docEl.dataset.mobile = st.isMobile ? '1' : '0';
+      docEl.dataset.mobileLayout = st.mobileLayout ? '1' : '0';
       docEl.dataset.huawei = st.isHuawei ? '1' : '0';
       docEl.dataset.foldable = st.isFoldableDevice ? '1' : '0';
 
@@ -329,6 +344,13 @@
 
   function toggleMobileBigText() {
     prefs.mobileBigText = !prefs.mobileBigText;
+    writePrefStorage(prefs);
+    return applyLayout(true);
+  }
+
+  function toggleMobileLayout() {
+    const cur = (currentState || computeState()).mobileLayout;
+    prefs.mobileLayoutMode = cur ? 'off' : 'on';
     writePrefStorage(prefs);
     return applyLayout(true);
   }
@@ -388,6 +410,7 @@
     toggleTabletop,
     cycleDprCap,
     toggleMobileBigText,
+    toggleMobileLayout,
     onFoldState,
     onChange,
   };

@@ -16,6 +16,7 @@
       pause: 'Menu / Back', unhighlight: 'Unselect cards',
       orient_auto: 'Orientation: Smart Auto', orient_landscape: 'Orientation: Landscape', orient_portrait: 'Orientation: Portrait',
       bigtext: 'Large tooltip text', bigtext_on: 'Large tooltips ON', bigtext_off: 'Large tooltips OFF',
+      mobile_layout: 'Mobile layout', mobile_layout_on: 'Mobile layout ON', mobile_layout_off: 'Mobile layout OFF (Desktop)',
       dpr: 'Render quality', tabletop_exit: 'Full Screen', tabletop_badge: 'Hover Mode',
     },
     'zh-CN': {
@@ -27,6 +28,7 @@
       pause: '菜单 / 返回', unhighlight: '取消选牌',
       orient_auto: '方向：自动检测（普通手机横屏/折叠屏自适应）', orient_landscape: '方向：锁定横屏', orient_portrait: '方向：锁定竖屏',
       bigtext: '大字说明', bigtext_on: '大字说明已开启', bigtext_off: '大字说明已关闭',
+      mobile_layout: '移动布局', mobile_layout_on: '移动布局已开启', mobile_layout_off: '移动布局已关闭（桌面布局）',
       dpr: '画质倍率', tabletop_exit: '整屏显示', tabletop_badge: '悬停模式',
     },
     'ja': {
@@ -38,6 +40,7 @@
       pause: 'メニュー', unhighlight: '選択解除',
       orient_auto: '画面回転：自動判定', orient_landscape: '画面回転：横固定', orient_portrait: '画面回転：縦固定',
       bigtext: '大きい説明文字', bigtext_on: '大きい説明文字 ON', bigtext_off: '大きい説明文字 OFF',
+      mobile_layout: 'モバイルレイアウト', mobile_layout_on: 'モバイルレイアウト ON', mobile_layout_off: 'モバイルレイアウト OFF（デスクトップ）',
       dpr: '画質倍率', tabletop_exit: '全画面表示', tabletop_badge: 'ホバーモード',
     },
     'fr': {
@@ -49,6 +52,7 @@
       pause: 'Menu', unhighlight: 'Désélectionner',
       orient_auto: 'Orientation : Auto intelligent', orient_landscape: 'Orientation : Paysage', orient_portrait: 'Orientation : Portrait',
       bigtext: 'Texte agrandi', bigtext_on: 'Texte agrandi ON', bigtext_off: 'Texte agrandi OFF',
+      mobile_layout: 'Disposition mobile', mobile_layout_on: 'Disposition mobile ON', mobile_layout_off: 'Disposition mobile OFF (Bureau)',
       dpr: 'Qualité DPR', tabletop_exit: 'Plein écran', tabletop_badge: 'Mode posé',
     },
     'de': {
@@ -60,6 +64,7 @@
       pause: 'Menü', unhighlight: 'Auswahl aufheben',
       orient_auto: 'Ausrichtung: Smart Auto', orient_landscape: 'Ausrichtung: Quer', orient_portrait: 'Ausrichtung: Hoch',
       bigtext: 'Große Texte', bigtext_on: 'Große Texte AN', bigtext_off: 'Große Texte AUS',
+      mobile_layout: 'Mobiles Layout', mobile_layout_on: 'Mobiles Layout AN', mobile_layout_off: 'Mobiles Layout AUS (Desktop)',
       dpr: 'Qualität DPR', tabletop_exit: 'Vollbild', tabletop_badge: 'Tischmodus',
     },
     'es': {
@@ -71,6 +76,7 @@
       pause: 'Menú', unhighlight: 'Deseleccionar',
       orient_auto: 'Orientación: Auto inteligente', orient_landscape: 'Orientación: Horizontal', orient_portrait: 'Orientación: Vertical',
       bigtext: 'Texto grande', bigtext_on: 'Texto grande ON', bigtext_off: 'Texto grande OFF',
+      mobile_layout: 'Diseño móvil', mobile_layout_on: 'Diseño móvil ON', mobile_layout_off: 'Diseño móvil OFF (Escritorio)',
       dpr: 'Calidad DPR', tabletop_exit: 'Pantalla completa', tabletop_badge: 'Modo mesa',
     },
   };
@@ -186,6 +192,13 @@
       bigTextBtn.classList.toggle('active', st.mobileBigText);
       toast(T(st.mobileBigText ? 'bigtext_on' : 'bigtext_off'));
     });
+    const mobileLayoutBtn = mk('📱', T('mobile_layout'), () => {
+      if (!root.ATBFoldable || typeof root.ATBFoldable.toggleMobileLayout !== 'function') return;
+      const st = root.ATBFoldable.toggleMobileLayout();
+      if (typeof rt.applyMobileLayout === 'function') rt.applyMobileLayout();
+      mobileLayoutBtn.classList.toggle('active', !!st.mobileLayout);
+      toast(T(st.mobileLayout ? 'mobile_layout_on' : 'mobile_layout_off'));
+    });
     const dprBtn = mk('⚡', T('dpr'), () => {
       if (!root.ATBFoldable) return;
       const st = root.ATBFoldable.cycleDprCap();
@@ -200,6 +213,7 @@
       orientBtn.title = T('orient_' + st.orientationLock);
       orientBtn.setAttribute('aria-label', orientBtn.title);
       bigTextBtn.classList.toggle('active', !!st.mobileBigText);
+      mobileLayoutBtn.classList.toggle('active', !!st.mobileLayout);
       dprBtn.textContent = st.dprCap + '×';
     };
     syncButtons();
@@ -210,6 +224,7 @@
       mk('✕', T('unhighlight'), () => rt.unhighlightHand()),
       orientBtn,
       bigTextBtn,
+      mobileLayoutBtn,
       dprBtn,
       mk('⛶', T('fs'), () => toggleFullscreen(rt.container.parentElement || document.documentElement)),
       mk('⬇', T('exp'), () => exportSave(rt)),

@@ -175,7 +175,7 @@
       host.run(root.ATB_LUA.files['atb/love.lua'], 'love.lua');
       host.run("love.graphics.present = __js.present", 'present');
       host.setGlobalFn('ATB_DETECT_LANG', detectLanguage);
-      host.setGlobalFn('ATB_IS_MOBILE', () => !!(root.ATBFoldable && root.ATBFoldable.state.isMobile));
+      host.setGlobalFn('ATB_IS_MOBILE', () => !!(root.ATBFoldable && (typeof root.ATBFoldable.state.mobileLayout === 'boolean' ? root.ATBFoldable.state.mobileLayout : root.ATBFoldable.state.isMobile)));
       host.setGlobalFn('ATB_MOBILE_BIG_TEXT', () => !!(root.ATBFoldable && root.ATBFoldable.state.mobileBigText));
       host.run("require 'main'", 'main');
       const stage = new URLSearchParams(root.location.search).get('atb_verify_stage') || '';
@@ -188,6 +188,7 @@
       this.stepRef = host.getGlobalRef('__atb_step');
       this.pushRef = host.getGlobalRef('__push_event');
       this._setMobileUIRef = host.getGlobalRef('ATB_SET_MOBILE_UI');
+      this._applyMobileLayoutRef = host.getGlobalRef('ATB_APPLY_MOBILE_LAYOUT');
       this._unhighlightRef = host.getGlobalRef('ATB_UNHIGHLIGHT_HAND');
       this._forceSaveRef = host.getGlobalRef('ATB_FORCE_SAVE');
       this._canExitRef = host.getGlobalRef('ATB_CAN_EXIT_ON_BACK');
@@ -200,6 +201,13 @@
       if (this.host && this._setMobileUIRef) {
         try { this.host.callRef(this._setMobileUIRef, !!enabled); } catch (e) { /* ignore */ }
       }
+    }
+
+    applyMobileLayout() {
+      if (this.host && this._applyMobileLayoutRef) {
+        try { this.host.callRef(this._applyMobileLayoutRef); } catch (e) { /* ignore */ }
+      }
+      this.fit(true);
     }
 
     unhighlightHand() {

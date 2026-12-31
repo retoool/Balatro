@@ -106,7 +106,18 @@
 <script>
 /* Dual-path loader: assets/ and src/ next to this page (web/assets symlink, or a server rooted at the port) or ../ (file:// / server rooted at web/ with the symlinks absent). */
 (function () {
+  window.ATB_MOBILE_PAGE = true;
   var bases = ['./', '../'], base = null;
+  var CACHE_VER = '20261231b';
+  var isHttp = /^https?:$/i.test(location.protocol || '');
+  var mutableScripts = {
+    'assets/lua_bundle.js': 1,
+    'src/host/lua_bridge.js': 1,
+    'src/host/core.js': 1,
+    'src/host/foldable.js': 1,
+    'src/main.js': 1,
+    'src/ui.js': 1
+  };
   var scripts = [
     'assets/lua_bundle.js', 'assets/data/data.js', 'assets/images_data.js', 'assets/shaders.js', 'assets/fonts/font_data.js', 'assets/fonts/cjk_fonts.js',
     'src/lib/fengari.min.js', 'src/host/lua_bridge.js', 'src/host/core.js', 'src/host/gfx_gl.js', 'src/host/gfx_text.js', 'src/host/gfx_2d.js',
@@ -114,7 +125,8 @@
   ];
   function load(path, bi, ok, fail) {
     var s = document.createElement('script');
-    s.src = bases[bi] + path;
+    var suffix = (isHttp && mutableScripts[path]) ? ('?v=' + CACHE_VER) : '';
+    s.src = bases[bi] + path + suffix;
     s.onload = function () { base = bi; ok(); };
     s.onerror = function () { s.remove(); if (bi + 1 < bases.length && base === null) load(path, bi + 1, ok, fail); else fail(path); };
     document.head.appendChild(s);
