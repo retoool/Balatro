@@ -174,32 +174,10 @@
 
     const mk = (label, title, fn) => el('button', { class: 'atb-btn', text: label, title, 'aria-label': title, on: { click: fn } });
 
-    const dprBtn = mk('3×', T('dpr'), () => {
-      if (!root.ATBFoldable) return;
-      const st = root.ATBFoldable.cycleDprCap();
-      rt.fit(true);
-      dprBtn.textContent = st.dprCap + '×';
-      toast(T('dpr') + ': ' + st.dprCap + '×');
-    });
-
-    const syncButtons = () => {
-      if (!root.ATBFoldable) return;
-      dprBtn.textContent = root.ATBFoldable.state.dprCap + '×';
-    };
-    syncButtons();
-    if (root.ATBFoldable) root.ATBFoldable.onChange(syncButtons);
-
     const fsBtn = mk('⛶', T('fs'), () => toggleFullscreen(document.documentElement));
     fsBtn.setAttribute('data-atb-fs-btn', '1');
 
-    const tools = el('div', { class: 'atb-tools' }, [
-      dprBtn,
-      fsBtn,
-    ]);
-    const bar = el('div', { class: 'atb-bar' }, [
-      tools,
-      mk('⋯', '', () => { bar.classList.toggle('open'); }),
-    ]);
+    const bar = el('div', { class: 'atb-bar' }, [fsBtn]);
     mountRoot().appendChild(bar);
     setupAutoFullscreen(rt);
     return bar;

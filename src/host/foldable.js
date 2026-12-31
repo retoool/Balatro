@@ -213,8 +213,8 @@
       screenMode,
       tabletopEnabled: prefs.tabletopEnabled,
       orientationLock: prefs.orientationLock,
-      dprCap: prefs.dprCap,
-      mobileBigText: prefs.mobileBigText,
+      dprCap: Math.max(3, Math.max(1, root.devicePixelRatio || 1)),
+      mobileBigText: mobileLayout,
     };
     return currentState;
   }

@@ -85,7 +85,7 @@ if ATB_IS_MOBILE and ATB_IS_MOBILE() then
   G.MIN_CLICK_DIST = 1.8
   G.COLLISION_BUFFER = 0.14
   G.HIGHLIGHT_H = 0.28 * G.CARD_H
-  G.F_MOBILE_UI = (ATB_MOBILE_BIG_TEXT and ATB_MOBILE_BIG_TEXT()) or false
+  G.F_MOBILE_UI = true
 end
 
 -- Responsive mobile & wide-screen layout helper + touch tap fixes.
@@ -120,7 +120,7 @@ do
       G.MIN_CLICK_DIST = 1.8
       G.COLLISION_BUFFER = 0.14
       G.HIGHLIGHT_H = 0.28 * card_h
-      G.F_MOBILE_UI = (ATB_MOBILE_BIG_TEXT and ATB_MOBILE_BIG_TEXT()) or false
+      G.F_MOBILE_UI = true
     else
       G.MIN_CLICK_DIST = 0.9
       G.COLLISION_BUFFER = 0.05

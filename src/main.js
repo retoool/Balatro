@@ -132,9 +132,8 @@
         rawW = r.width; rawH = r.height;
       }
       const w = Math.max(100, Math.floor(rawW)), h = Math.max(100, Math.floor(rawH));
-      const dprCap = (root.ATBFoldable && root.ATBFoldable.state) ? root.ATBFoldable.state.dprCap : 2;
       // headless verification renders at half resolution: software GL is the bottleneck there, the pixel-ratio check does not care
-      const dpr = this.verifyScale || Math.min(root.devicePixelRatio || 1, dprCap);
+      const dpr = this.verifyScale || Math.max(1, root.devicePixelRatio || 1);
       if (w === this.gfx.cssW && h === this.gfx.cssH && dpr === this.gfx.dpr && !this._force) return;
       this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px';
       this.gfx.resize(w, h, dpr);
