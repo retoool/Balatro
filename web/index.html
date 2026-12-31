@@ -39,7 +39,11 @@
     display: flex; gap: 4px; align-items: center; z-index: 10; opacity: .28; transition: opacity .2s;
     max-width: calc(100% - 12px);
   }
-  .atb-bar:hover, .atb-bar:focus-within, .atb-bar.open { opacity: 1; }
+  .atb-bar:active, .atb-bar.open { opacity: 1; }
+  .atb-bar:has(:focus-visible) { opacity: 1; }
+  @media (hover: hover) and (pointer: fine) {
+    .atb-bar:hover { opacity: 1; }
+  }
   .atb-tools { display: none; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
   .atb-bar.open .atb-tools { display: flex; }
   .atb-btn { min-width: 44px; min-height: 44px; padding: 0 10px; border: 1px solid #fff3; border-radius: 8px; background: #111827cc; color: #e2e8f0; font-size: 16px; cursor: pointer; }
@@ -140,7 +144,7 @@
 (function () {
   window.ATB_MOBILE_PAGE = true;
   var bases = ['./', '../'], base = null;
-  var CACHE_VER = '20261231i';
+  var CACHE_VER = '20261231j';
   var isHttp = /^https?:$/i.test(location.protocol || '');
   var mutableScripts = {
     'assets/lua_bundle.js': 1,

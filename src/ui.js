@@ -174,7 +174,13 @@
 
     const mk = (label, title, fn) => el('button', { class: 'atb-btn', text: label, title, 'aria-label': title, on: { click: fn } });
 
-    const fsBtn = mk('⛶', T('fs'), () => toggleFullscreen(document.documentElement));
+    const fsBtn = mk('⛶', T('fs'), () => {
+      toggleFullscreen(document.documentElement);
+      if (typeof fsBtn.blur === 'function') fsBtn.blur();
+      if (rt && rt.canvas && typeof rt.canvas.focus === 'function') {
+        try { rt.canvas.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+      }
+    });
     fsBtn.setAttribute('data-atb-fs-btn', '1');
 
     const bar = el('div', { class: 'atb-bar' }, [fsBtn]);
