@@ -129,7 +129,21 @@ do
     ATB_CLEAR_PINNED_TOOLTIP(card)
     G.__atb_pinned_card = card
 
-    if not (card.children and card.children.h_popup) and Node and type(Node.hover) == 'function' then
+    if card.children and card.children.h_popup then
+      local popup = card.children.h_popup
+      if card.align_h_popup and popup.alignment then
+        local cfg = card:align_h_popup()
+        if cfg then
+          card.config.h_popup_config = cfg
+          popup.alignment.type = cfg.type
+          popup.alignment.offset = cfg.offset
+          popup.alignment.prev_type = nil
+          if type(popup.align_to_major) == 'function' then
+            pcall(popup.align_to_major, popup)
+          end
+        end
+      end
+    elseif Node and type(Node.hover) == 'function' then
       pcall(function()
         if card.generate_UIBox_ability_table then
           card.ability_UIBox_table = card:generate_UIBox_ability_table()
@@ -187,9 +201,17 @@ do
       elseif G and area == G.hand then
         local btns_vis = G.buttons and G.buttons.states and G.buttons.states.visible
         if btns_vis then
-          popup_direction, ox, oy = 'tm', 0, (self.highlighted and -1.65 or -2.40)
+          local card_cx = ((self.T and self.T.x) or 0) + (((self.T and self.T.w) or G.CARD_W or 2) * 0.5)
+          local hand_cx = ((G.hand.T and G.hand.T.x) or 0) + (((G.hand.T and G.hand.T.w) or 0) * 0.5)
+          if math.abs(card_cx - hand_cx) > 3.9 then
+            -- Outer hand cards sit beside G.buttons horizontally: snug right above the lowered card.
+            popup_direction, ox, oy = 'tm', 0, (self.highlighted and -0.35 or -0.45)
+          else
+            -- Middle hand cards sit directly beneath G.buttons: snug right above G.buttons.
+            popup_direction, ox, oy = 'tm', 0, (self.highlighted and -1.35 or -2.05)
+          end
         else
-          popup_direction, ox, oy = 'tm', 0, -0.68
+          popup_direction, ox, oy = 'tm', 0, -0.45
         end
       elseif (G and (area == G.jokers or area == G.consumeables))
              or (self.T and G and G.CARD_H and self.T.y < G.CARD_H * 0.8) then
@@ -241,6 +263,17 @@ do
         end
       end
       return ret
+    end
+  end
+
+  if Card and type(Card.hover) == 'function' then
+    local raw_card_hover = Card.hover
+    function Card:hover()
+      -- Avoid expensive Fengari popup rebuilds when this card's tooltip is already pinned.
+      if is_mobile_mode() and self.children and self.children.h_popup then
+        return
+      end
+      return raw_card_hover(self)
     end
   end
 
@@ -655,6 +688,51 @@ do
     end
   end
 
+  -- Fix love.run() same-frame mousepressed/mousereleased inversion:
+  -- love.run() defers mousepressed until after the poll() loop, so a fast mobile tap
+  -- firing both press and release in the same frame would execute release BEFORE press.
+  if love and love.event and type(love.event.poll) == 'function'
+     and love.handlers and type(love.handlers.mousepressed) == 'function'
+     and type(love.handlers.mousereleased) == 'function' then
+    local raw_poll = love.event.poll
+    local raw_hp = love.handlers.mousepressed
+    local raw_hr = love.handlers.mousereleased
+    local pending_press_in_poll = false
+    local stashed_release = nil
+
+    love.event.poll = function(...)
+      pending_press_in_poll = false
+      stashed_release = nil
+      local iter = raw_poll(...)
+      return function()
+        local name, a, b, c, d, e, f = iter()
+        if name == 'mousepressed' then
+          pending_press_in_poll = true
+        end
+        return name, a, b, c, d, e, f
+      end
+    end
+
+    love.handlers.mousereleased = function(a, b, c, d, e, f)
+      if pending_press_in_poll then
+        stashed_release = { a, b, c, d, e, f }
+        return
+      end
+      return raw_hr(a, b, c, d, e, f)
+    end
+
+    love.handlers.mousepressed = function(a, b, c, d, e, f)
+      pending_press_in_poll = false
+      local ret = raw_hp(a, b, c, d, e, f)
+      if stashed_release then
+        local r = stashed_release
+        stashed_release = nil
+        raw_hr(r[1], r[2], r[3], r[4], r[5], r[6])
+      end
+      return ret
+    end
+  end
+
   -- Tag hand action buttons so UIBox.init can place them above G.hand on mobile.
   if type(create_UIBox_buttons) == 'function' then
     local raw_create_UIBox_buttons = create_UIBox_buttons
@@ -677,8 +755,14 @@ do
   if UIBox and type(UIBox.init) == 'function' then
     local raw_uibox_init = UIBox.init
     function UIBox:init(args)
+      local is_deck_view_badge = false
       if is_mobile_mode() and args and args.definition and args.definition.config and args.config then
-        if args.definition.config._atb_hand_buttons then
+        local first_node = args.definition.nodes and args.definition.nodes[1]
+        if G and args.config.parent == G.deck and first_node and first_node.config and first_node.config.button == 'deck_info' then
+          -- Remove the "查看牌组" badge overlay from the bottom-right deck stack on mobile.
+          args.definition = { n = G.UIT.ROOT, config = { align = 'cm', colour = G.C.CLEAR }, nodes = {} }
+          is_deck_view_badge = true
+        elseif args.definition.config._atb_hand_buttons then
           args.config.align = 'tm'
           args.config.offset = { x = 0, y = -1.25 }
         elseif args.config.align == 'cm' and args.config.major and args.config.major == args.config.parent then
@@ -689,7 +773,11 @@ do
           end
         end
       end
-      return raw_uibox_init(self, args)
+      local ret = raw_uibox_init(self, args)
+      if is_deck_view_badge then
+        self.draw = function() end
+      end
+      return ret
     end
   end
 

@@ -89,6 +89,7 @@
       this._bgPaused = false;
       this._resumeLoopAfterBg = false;
       this._resizeSettleTimer = null;
+      this._pendingMove = null;
       this._twoFinger = { firstTime: 0, startPts: new Map(), active: false, triggered: false, center: [0, 0] };
       this.perf = { lua: 0, gl: 0 };
       const vs = new URLSearchParams(root.location.search).get('atb_verify_stage');
@@ -274,6 +275,11 @@
       const tick = () => {
         if (!this.running || gen !== this.gen) return;
         try {
+          if (this._pendingMove && this.pushEvent) {
+            const pm = this._pendingMove;
+            this._pendingMove = null;
+            this.pushEvent('mousemoved', pm[0], pm[1], pm[2], pm[3], pm[4]);
+          }
           const gs = this.gfx.stats, gl0 = gs.glMs;
           const t0 = performance.now();
           this.host.callRef(this.stepRef);
@@ -331,6 +337,7 @@
           }
           this.pushEvent && this.pushEvent('touchpressed', e.pointerId, x, y, 0, 0, 1);
         }
+        this._pendingMove = null;
         this.pushEvent && this.pushEvent('mousepressed', x, y, btn(e.button), touch);
         e.preventDefault();
       });
@@ -347,7 +354,16 @@
             if (Math.hypot(x - sp[0], y - sp[1]) > 24) tf.active = false;
           }
         }
-        this.pushEvent && this.pushEvent('mousemoved', x, y, dx, dy, touch);
+        // Coalesce high-frequency pointermove events to at most one per frame to avoid Lua queue lag.
+        if (this._pendingMove) {
+          this._pendingMove[0] = x;
+          this._pendingMove[1] = y;
+          this._pendingMove[2] += dx;
+          this._pendingMove[3] += dy;
+          this._pendingMove[4] = touch;
+        } else {
+          this._pendingMove = [x, y, dx, dy, touch];
+        }
       });
       const up = (e) => {
         const [x, y] = this._pos(e);
@@ -364,6 +380,7 @@
           if (this.touches.size === 0) { tf.active = false; tf.triggered = false; tf.startPts.clear(); }
           this.pushEvent && this.pushEvent('touchreleased', e.pointerId, x, y, 0, 0, 1);
         }
+        this._pendingMove = null;
         this.pushEvent && this.pushEvent('mousereleased', x, y, btn(e.button), touch);
       };
       c.addEventListener('pointerup', up);
@@ -382,7 +399,7 @@
         const k = loveKey(e);
         this.pushEvent && this.pushEvent('keyreleased', k, k);
       });
-      root.addEventListener('blur', () => { this.touches.clear(); });
+      root.addEventListener('blur', () => { this.touches.clear(); this._pendingMove = null; });
       root.addEventListener('paste', (e) => {        // lets the game's "paste seed" read the real clipboard
         const t = e.clipboardData && e.clipboardData.getData('text');
         if (t && this.host && this.host.setClipboardCache) this.host.setClipboardCache(t);
