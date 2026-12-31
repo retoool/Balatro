@@ -113,7 +113,7 @@ function love.timer.sleep() end
 
 ----------------------------------------------------------------- system
 love.system = {}
-function love.system.getOS() return 'Web' end
+function love.system.getOS() return (J.getOS and J.getOS()) or 'Web' end
 function love.system.openURL(url) J.openURL(url) end
 function love.system.getClipboardText() return J.getClipboard() end
 function love.system.setClipboardText(s) J.setClipboard(s) end

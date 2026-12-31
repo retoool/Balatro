@@ -1,14 +1,132 @@
 /* Core (non-graphics, non-audio) natives shared by the browser and the Node test harness:
- * time, virtual file system (localStorage backed with in-memory fallback), system, require loader. */
+ * time, virtual file system (Android SQLite / localStorage / in-memory fallback), system, require loader. */
 (function (root) {
   'use strict';
   const NS = 'atb_balatro_fs:';
 
-  /* ---------------- persistent key/value store (guards against private mode / quota) */
+  function utf8Bytes(str) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str).length;
+    return unescape(encodeURIComponent(str)).length;
+  }
+
+  function calcTotalBytes(map) {
+    let total = 0;
+    for (const v of map.values()) total += utf8Bytes(String(v));
+    return total;
+  }
+
+  function notifyStorageError(store) {
+    if (!store.degraded) {
+      store.degraded = true;
+      if (root.ATB && root.ATB.ui && typeof root.ATB.ui.toast === 'function') {
+        root.ATB.ui.toast(root.ATB.ui.T('storage'));
+      }
+    }
+  }
+
+  /* ---------------- persistent key/value store (SQLite on Android, localStorage in browser, memory fallback) */
   function makeStore() {
     let ls = null;
     try { ls = root.localStorage; ls.setItem('__atb_probe', '1'); ls.removeItem('__atb_probe'); } catch (e) { ls = null; }
+    const native = (root.BalatroNative && typeof root.BalatroNative.getAllFilesJson === 'function') ? root.BalatroNative : null;
     const mem = new Map();
+
+    if (native) {
+      try {
+        const raw = native.getAllFilesJson();
+        const obj = JSON.parse(raw || '{}');
+        if (obj && typeof obj === 'object') {
+          for (const [k, v] of Object.entries(obj)) {
+            if (typeof v === 'string') mem.set(k, v);
+          }
+        }
+      } catch (e) { /* keep empty map if native read fails */ }
+
+      // One-time automatic migration: import legacy localStorage saves into SQLite if SQLite is empty.
+      if (mem.size === 0 && ls) {
+        try {
+          const migrated = {};
+          let count = 0;
+          for (let i = 0; i < ls.length; i++) {
+            const k = ls.key(i);
+            if (k && k.startsWith(NS)) {
+              const v = ls.getItem(k);
+              if (typeof v === 'string') {
+                const rel = k.slice(NS.length);
+                migrated[rel] = v;
+                mem.set(rel, v);
+                count++;
+              }
+            }
+          }
+          if (count > 0 && typeof native.importBatchJson === 'function') {
+            native.importBatchJson(JSON.stringify(migrated));
+          }
+        } catch (e) { /* ignore migration errors */ }
+      }
+
+      const store = {
+        persistent: true,
+        engine: 'sqlite',
+        map: mem,
+        degraded: false,
+        get: (k) => mem.get(k),
+        set(k, v) {
+          const s = String(v);
+          mem.set(k, s);
+          try {
+            const ok = native.setFile(k, s);
+            if (ok === false) throw new Error('sqlite setFile returned false');
+          } catch (e) {
+            notifyStorageError(this);
+          }
+        },
+        remove(k) {
+          mem.delete(k);
+          try { native.removeFile(k); } catch (e) { /* ignore */ }
+        },
+        replaceAll(entriesObj) {
+          if (!entriesObj || typeof entriesObj !== 'object') return false;
+          const clean = {};
+          for (const [k, v] of Object.entries(entriesObj)) {
+            if (typeof v !== 'string') return false;
+            clean[k] = v;
+          }
+          try {
+            const ok = typeof native.importBatchJson === 'function'
+              ? native.importBatchJson(JSON.stringify(clean))
+              : false;
+            if (ok === false) return false;
+            mem.clear();
+            for (const [k, v] of Object.entries(clean)) mem.set(k, v);
+            this.degraded = false;
+            return true;
+          } catch (e) {
+            return false;
+          }
+        },
+        stats() {
+          try {
+            if (typeof native.getStorageStatsJson === 'function') {
+              const s = JSON.parse(native.getStorageStatsJson() || '{}');
+              if (s && typeof s === 'object') {
+                return {
+                  engine: 'sqlite',
+                  dbName: s.dbName || 'balatro_saves.db',
+                  fileCount: typeof s.fileCount === 'number' ? s.fileCount : mem.size,
+                  totalBytes: typeof s.totalBytes === 'number' ? s.totalBytes : calcTotalBytes(mem),
+                  backupCount: typeof s.backupCount === 'number' ? s.backupCount : 0,
+                  walMode: s.walMode !== false,
+                };
+              }
+            }
+          } catch (e) { /* fallback below */ }
+          return { engine: 'sqlite', dbName: 'balatro_saves.db', fileCount: mem.size, totalBytes: calcTotalBytes(mem) };
+        },
+      };
+      return store;
+    }
+
     if (ls) {
       try {
         for (let i = 0; i < ls.length; i++) {
@@ -17,23 +135,53 @@
         }
       } catch (e) { /* ignore */ }
     }
+    const engine = ls ? 'localStorage' : 'memory';
     return {
       persistent: !!ls,
+      engine,
       map: mem,
-      get: (k) => mem.get(k),
       degraded: false,
+      get: (k) => mem.get(k),
       set(k, v) {
-        mem.set(k, v);
+        const s = String(v);
+        mem.set(k, s);
         if (ls) {
-          try { ls.setItem(NS + k, v); }
+          try { ls.setItem(NS + k, s); }
           catch (e) {       // quota / blocked: keep playing from memory and tell the player once
-            if (!this.degraded) { this.degraded = true; if (root.ATB && root.ATB.ui) root.ATB.ui.toast(root.ATB.ui.T('storage')); }
+            notifyStorageError(this);
           }
         }
       },
       remove(k) {
         mem.delete(k);
         if (ls) { try { ls.removeItem(NS + k); } catch (e) { /* ignore */ } }
+      },
+      replaceAll(entriesObj) {
+        if (!entriesObj || typeof entriesObj !== 'object') return false;
+        const clean = {};
+        for (const [k, v] of Object.entries(entriesObj)) {
+          if (typeof v !== 'string') return false;
+          clean[k] = v;
+        }
+        const backup = new Map(mem);
+        try {
+          for (const k of Array.from(mem.keys())) this.remove(k);
+          for (const [k, v] of Object.entries(clean)) {
+            mem.set(k, v);
+            if (ls) ls.setItem(NS + k, v);
+          }
+          return true;
+        } catch (e) {
+          for (const k of Array.from(mem.keys())) this.remove(k);
+          for (const [k, v] of backup.entries()) {
+            mem.set(k, v);
+            if (ls) { try { ls.setItem(NS + k, v); } catch (err) { /* ignore */ } }
+          }
+          return false;
+        }
+      },
+      stats() {
+        return { engine, fileCount: mem.size, totalBytes: calcTotalBytes(mem) };
       },
     };
   }
@@ -115,6 +263,7 @@
     host.fsNS = NS;
 
     /* ---------------- system */
+    host.def('getOS', () => (root.BalatroNative ? 'Android' : 'Web'));
     host.def('openURL', (u) => { if (root.open && /^https?:/.test(u)) root.open(u, '_blank', 'noopener'); });
     let clip = '';
     host.def('getClipboard', () => clip);

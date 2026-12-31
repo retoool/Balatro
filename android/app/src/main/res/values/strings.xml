@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Balatro</string>
+    <string name="exit_confirm">再按一次返回退出游戏</string>
+    <string name="save_exported">存档已导出</string>
+    <string name="save_export_failed">存档导出失败</string>
+    <string name="save_import_failed">存档读取失败</string>
+</resources>

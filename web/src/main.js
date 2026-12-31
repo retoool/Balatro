@@ -86,6 +86,10 @@
       this.frames = 0;
       this.lastError = null;
       this.onError = null;
+      this._bgPaused = false;
+      this._resumeLoopAfterBg = false;
+      this._resizeSettleTimer = null;
+      this._twoFinger = { firstTime: 0, startPts: new Map(), active: false, triggered: false, center: [0, 0] };
       this.perf = { lua: 0, gl: 0 };
       const vs = new URLSearchParams(root.location.search).get('atb_verify_stage');
       if (vs && vs !== 'initial') this.verifyScale = 0.5;
@@ -99,16 +103,28 @@
       this.blank = this.gfx.addImage(Object.assign(document.createElement('canvas'), { width: 1, height: 1 }));
       this.fit();
       this._bindInput();
-      root.addEventListener('resize', () => this.fit(true));
-      if (root.visualViewport) root.visualViewport.addEventListener('resize', () => this.fit(true));
+      const scheduleFit = () => {
+        this.fit(true);
+        clearTimeout(this._resizeSettleTimer);
+        this._resizeSettleTimer = setTimeout(() => this.fit(true), 180);
+      };
+      root.addEventListener('resize', scheduleFit);
+      root.addEventListener('orientationchange', scheduleFit);
+      if (root.visualViewport) root.visualViewport.addEventListener('resize', scheduleFit);
+      if (root.ATBFoldable && typeof root.ATBFoldable.onChange === 'function') {
+        root.ATBFoldable.onChange(() => scheduleFit());
+      }
+      root.ATB_ON_LIFECYCLE = (state) => this._handleLifecycle(state);
+      root.ATB_ON_BACK_PRESSED = () => this._handleBackPressed();
     }
 
     /* Size the canvas to its container; Balatro letterboxes internally in love.resize. */
     fit(notify) {
       const r = this.container.getBoundingClientRect();
       const w = Math.max(100, Math.floor(r.width)), h = Math.max(100, Math.floor(r.height));
+      const dprCap = (root.ATBFoldable && root.ATBFoldable.state) ? root.ATBFoldable.state.dprCap : 2;
       // headless verification renders at half resolution: software GL is the bottleneck there, the pixel-ratio check does not care
-      const dpr = this.verifyScale || Math.min(root.devicePixelRatio || 1, 2);
+      const dpr = this.verifyScale || Math.min(root.devicePixelRatio || 1, dprCap);
       if (w === this.gfx.cssW && h === this.gfx.cssH && dpr === this.gfx.dpr && !this._force) return;
       this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px';
       this.gfx.resize(w, h, dpr);
@@ -158,6 +174,8 @@
       host.run(root.ATB_LUA.files['atb/love.lua'], 'love.lua');
       host.run("love.graphics.present = __js.present", 'present');
       host.setGlobalFn('ATB_DETECT_LANG', detectLanguage);
+      host.setGlobalFn('ATB_IS_MOBILE', () => !!(root.ATBFoldable && root.ATBFoldable.state.isMobile));
+      host.setGlobalFn('ATB_MOBILE_BIG_TEXT', () => !!(root.ATBFoldable && root.ATBFoldable.state.mobileBigText));
       host.run("require 'main'", 'main');
       const stage = new URLSearchParams(root.location.search).get('atb_verify_stage') || '';
       host.setGlobalFn('ATB_VERIFY_STAGE_GET', () => stage);
@@ -168,9 +186,72 @@
       host.run('__atb_step = love.run()', 'love.run');       // runs love.load -> G:start_up
       this.stepRef = host.getGlobalRef('__atb_step');
       this.pushRef = host.getGlobalRef('__push_event');
+      this._setMobileUIRef = host.getGlobalRef('ATB_SET_MOBILE_UI');
+      this._unhighlightRef = host.getGlobalRef('ATB_UNHIGHLIGHT_HAND');
+      this._forceSaveRef = host.getGlobalRef('ATB_FORCE_SAVE');
+      this._canExitRef = host.getGlobalRef('ATB_CAN_EXIT_ON_BACK');
       this.pushEvent = (...args) => { try { host.callRef(this.pushRef, ...args); } catch (e) { this.fail(e); } };
       this.pushEvent('resize', g.cssW, g.cssH);
       this._driveVerifyScene(stage);
+    }
+
+    setMobileUI(enabled) {
+      if (this.host && this._setMobileUIRef) {
+        try { this.host.callRef(this._setMobileUIRef, !!enabled); } catch (e) { /* ignore */ }
+      }
+    }
+
+    unhighlightHand() {
+      if (this.host && this._unhighlightRef) {
+        try { this.host.callRef(this._unhighlightRef); } catch (e) { /* ignore */ }
+      } else if (this.pushEvent) {
+        this.pushEvent('mousepressed', 0, 0, 2, true);
+      }
+    }
+
+    forceSave() {
+      if (this.host && this._forceSaveRef) {
+        try { this.host.callRef(this._forceSaveRef); } catch (e) { /* ignore */ }
+      }
+    }
+
+    canExitOnBack() {
+      if (!this.host || !this._canExitRef) return true;
+      try { return !!this.host.callRef(this._canExitRef); } catch (e) { return true; }
+    }
+
+    pressEscape() {
+      if (!this.pushEvent) return;
+      this.pushEvent('keypressed', 'escape', 'escape', false);
+      this.pushEvent('keyreleased', 'escape', 'escape');
+    }
+
+    _handleLifecycle(state) {
+      const a = this.audio;
+      if (state === 'pause') {
+        this.forceSave();
+        this._resumeLoopAfterBg = this.running;
+        this._bgPaused = true;
+        this.running = false;
+        if (a.ctx && a.ctx.state === 'running') a.ctx.suspend();
+        for (const s of a.sources.values()) if (s.el) s.el.pause();
+      } else if (state === 'resume') {
+        this._bgPaused = false;
+        if (a.ctx && a.ctx.state === 'suspended') a.ctx.resume();
+        for (const s of a.sources.values()) if (s.el && s.playing) { const pr = s.el.play(); if (pr && pr.catch) pr.catch(() => {}); }
+        if (this.host && this.host.resetTimer) this.host.resetTimer();
+        if (this._resumeLoopAfterBg && !this.running) this.start();
+        this.fit(true);
+        setTimeout(() => this.fit(true), 200);
+      }
+    }
+
+    _handleBackPressed() {
+      const about = document.getElementById('atb-about');
+      if (about) { about.remove(); return 'handled'; }
+      if (this.canExitOnBack()) return 'exit';
+      this.pressEscape();
+      return 'handled';
     }
 
     /* ?atb_verify_stage=gameplay|stage2: step the game synchronously (no drawing) until the scripted scene is reached,
@@ -233,7 +314,23 @@
         this.mouse.x = x; this.mouse.y = y;
         try { c.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
         const touch = e.pointerType === 'touch';
-        if (touch) { this.touches.set(e.pointerId, [x, y]); this.pushEvent && this.pushEvent('touchpressed', e.pointerId, x, y, 0, 0, 1); }
+        if (touch) {
+          this.touches.set(e.pointerId, [x, y]);
+          const tf = this._twoFinger;
+          const now = Date.now();
+          if (this.touches.size === 1) {
+            tf.firstTime = now; tf.startPts.clear(); tf.startPts.set(e.pointerId, [x, y]);
+            tf.active = false; tf.triggered = false; tf.center = [x, y];
+          } else if (this.touches.size === 2 && (now - tf.firstTime) <= 250) {
+            tf.startPts.set(e.pointerId, [x, y]);
+            const pts = Array.from(tf.startPts.values());
+            tf.center = [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2];
+            tf.active = true; tf.triggered = false;
+          } else if (this.touches.size > 2) {
+            tf.active = false;
+          }
+          this.pushEvent && this.pushEvent('touchpressed', e.pointerId, x, y, 0, 0, 1);
+        }
         this.pushEvent && this.pushEvent('mousepressed', x, y, btn(e.button), touch);
         e.preventDefault();
       });
@@ -242,14 +339,31 @@
         const dx = x - this.mouse.x, dy = y - this.mouse.y;
         this.mouse.x = x; this.mouse.y = y;
         const touch = e.pointerType === 'touch';
-        if (touch && this.touches.has(e.pointerId)) this.touches.set(e.pointerId, [x, y]);
+        if (touch && this.touches.has(e.pointerId)) {
+          this.touches.set(e.pointerId, [x, y]);
+          const tf = this._twoFinger;
+          if (tf.active && tf.startPts.has(e.pointerId)) {
+            const sp = tf.startPts.get(e.pointerId);
+            if (Math.hypot(x - sp[0], y - sp[1]) > 24) tf.active = false;
+          }
+        }
         this.pushEvent && this.pushEvent('mousemoved', x, y, dx, dy, touch);
       });
       const up = (e) => {
         const [x, y] = this._pos(e);
         this.mouse.x = x; this.mouse.y = y;
         const touch = e.pointerType === 'touch';
-        if (touch) { this.touches.delete(e.pointerId); this.pushEvent && this.pushEvent('touchreleased', e.pointerId, x, y, 0, 0, 1); }
+        if (touch) {
+          this.touches.delete(e.pointerId);
+          const tf = this._twoFinger;
+          if (tf.active && !tf.triggered && (Date.now() - tf.firstTime) <= 450) {
+            tf.triggered = true;
+            tf.active = false;
+            this.pushEvent && this.pushEvent('mousepressed', tf.center[0], tf.center[1], 2, true);
+          }
+          if (this.touches.size === 0) { tf.active = false; tf.triggered = false; tf.startPts.clear(); }
+          this.pushEvent && this.pushEvent('touchreleased', e.pointerId, x, y, 0, 0, 1);
+        }
         this.pushEvent && this.pushEvent('mousereleased', x, y, btn(e.button), touch);
       };
       c.addEventListener('pointerup', up);
@@ -274,10 +388,17 @@
         if (t && this.host && this.host.setClipboardCache) this.host.setClipboardCache(t);
       });
       c.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.fail(new Error(root.ATB.ui.T('lost'))); });
-      document.addEventListener('visibilitychange', () => {   // silence audio while the tab is hidden
+      c.addEventListener('webglcontextrestored', () => { location.reload(); });
+      document.addEventListener('visibilitychange', () => {   // silence audio and flush saves while hidden
         const a = this.audio;
-        if (document.hidden) { if (a.ctx && a.ctx.state === 'running') a.ctx.suspend(); for (const s of a.sources.values()) if (s.el) s.el.pause(); }
-        else { if (a.ctx && a.ctx.state === 'suspended') a.ctx.resume(); for (const s of a.sources.values()) if (s.el && s.playing) { const pr = s.el.play(); if (pr && pr.catch) pr.catch(() => {}); } }
+        if (document.hidden) {
+          this.forceSave();
+          if (a.ctx && a.ctx.state === 'running') a.ctx.suspend();
+          for (const s of a.sources.values()) if (s.el) s.el.pause();
+        } else {
+          if (a.ctx && a.ctx.state === 'suspended') a.ctx.resume();
+          for (const s of a.sources.values()) if (s.el && s.playing) { const pr = s.el.play(); if (pr && pr.catch) pr.catch(() => {}); }
+        }
       });
     }
   }
