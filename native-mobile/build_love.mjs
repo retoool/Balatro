@@ -135,7 +135,7 @@ _DEMO = false
 
 function love.conf(t)
   t.identity = 'BalatroMobile'
-  t.externalstorage = true
+  t.externalstorage = false
   t.console = false
   t.title = 'Balatro'
   t.window.width = 1280

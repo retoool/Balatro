@@ -250,10 +250,28 @@ public class BalatroActivity extends GameActivity {
         return false;
     }
 
-    private void applyAdaptiveOrientation() {
+    private boolean isRegularNarrowPhone() {
         int swDp = getResources().getConfiguration().smallestScreenWidthDp;
-        boolean regularNarrowPhone = (!isFoldableDevice()) && (swDp > 0 && swDp < 520);
-        int target = regularNarrowPhone
+        return (!isFoldableDevice()) && (swDp > 0 && swDp < 520);
+    }
+
+    @Override
+    public void setRequestedOrientation(int requestedOrientation) {
+        if (isRegularNarrowPhone()) {
+            boolean isLandscape = requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                || requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                || requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                || requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
+            if (!isLandscape) {
+                Log.i(TAG, "Clamping orientation request " + requestedOrientation + " -> SENSOR_LANDSCAPE");
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+            }
+        }
+        super.setRequestedOrientation(requestedOrientation);
+    }
+
+    private void applyAdaptiveOrientation() {
+        int target = isRegularNarrowPhone()
             ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             : ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
         if (getRequestedOrientation() != target) {

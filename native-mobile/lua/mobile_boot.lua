@@ -617,6 +617,8 @@ end
 -- Responsive mobile loading screen (fixes pure-black bg, wrong getMode() size, and tiny 300x30 bar on Android)
 do
   local boot_last_progress = 0
+  local boot_logged_start = false
+  local boot_logged_end = false
   local boot_title_font = nil
   local boot_pct_font = nil
   local boot_font_short = -1
@@ -637,6 +639,9 @@ do
   end
 
   function boot_timer(_label, _next, progress)
+    if not love.graphics or (love.graphics.isActive and not love.graphics.isActive()) then
+      return
+    end
     if type(progress) == 'number' then
       if progress > boot_last_progress then
         boot_last_progress = math.min(1, progress)
@@ -652,6 +657,13 @@ do
     end
     w = math.max(1, w or 1280)
     h = math.max(1, h or 720)
+    if not boot_logged_start and p <= 0.15 then
+      boot_logged_start = true
+      print(string.format('[BALATRO_BOOT] boot_timer p=%.2f win=%dx%d', p, w, h))
+    elseif not boot_logged_end and p >= 0.85 then
+      boot_logged_end = true
+      print(string.format('[BALATRO_BOOT] boot_timer p=%.2f win=%dx%d', p, w, h))
+    end
 
     local short_edge = math.min(w, h)
     local title_font, pct_font = ensure_boot_fonts(short_edge)
@@ -2906,14 +2918,18 @@ end
 -- ---------------------------------------------------------------------------
 do
   local FLAT_ONE = { 1.0, 1.0 }
+  local logged_first_draw = false
+  local logged_menu_ready = false
 
   function Game:draw()
+    local lg = love.graphics
+    if not lg or (lg.isActive and not lg.isActive()) then return end
+
     local draw_t0 = love.timer.getTime()
     G.FRAMES.DRAW = G.FRAMES.DRAW + 1
     reset_drawhash()
     if G.OVERLAY_TUTORIAL and not G.OVERLAY_MENU then G.under_overlay = true end
 
-    local lg = love.graphics
     local _, _, win_w, win_h = get_game_viewport()
     if (not self.CANVAS) or G.__mob_win_w ~= win_w or G.__mob_win_h ~= win_h then
       if love.resize and win_w > 0 and win_h > 0 then
@@ -2921,6 +2937,7 @@ do
         _, _, win_w, win_h = get_game_viewport()
       end
     end
+    if not self.CANVAS then return end
     local cscale = G.CANV_SCALE or 1
     local bg_canv = G.__mob_bg_canvas
 
@@ -3170,6 +3187,15 @@ do
     lg.draw(self.CANVAS, 0, 0, 0, win_w / math.max(1, cw), win_h / math.max(1, ch))
     lg.pop()
     lg.setShader()
+
+    if not logged_first_draw then
+      logged_first_draw = true
+      print(string.format('[BALATRO_BOOT] first_draw win=%dx%d canv=%dx%d state=%s crt=%s', win_w, win_h, cw, ch, tostring(G.STATE), tostring(crt_active)))
+    end
+    if not logged_menu_ready and (G.MAIN_MENU_UI or (G.STATES and G.STATE == G.STATES.MENU)) then
+      logged_menu_ready = true
+      print(string.format('[BALATRO_BOOT] menu_ready win=%dx%d', win_w, win_h))
+    end
 
     draw_native_overlays()
 
@@ -3474,12 +3500,29 @@ do
 end
 
 -- ---------------------------------------------------------------------------
--- 9. Native love.run() with Same-Frame Tap Ordering Fix & Smart Background Sleep
+-- 9. Native love.run() with Same-Frame Tap Ordering Fix & Error Logging
 -- ---------------------------------------------------------------------------
+do
+  local raw_errhand = love.errhand
+  if type(raw_errhand) == 'function' then
+    function love.errhand(msg)
+      local trace = (debug and debug.traceback) and debug.traceback('', 2) or ''
+      print('[BALATRO_ERR] ' .. tostring(msg) .. '\n' .. tostring(trace))
+      return raw_errhand(msg)
+    end
+  end
+end
+
 function love.run()
+  print('[BALATRO_BOOT] load_start')
   local load_t0 = love.timer.getTime()
   if love.load then love.load(love.arg.parseGameArguments(arg), arg) end
   M.stats.load_ms = (love.timer.getTime() - load_t0) * 1000
+  local lw, lh = 0, 0
+  if love.graphics and love.graphics.getDimensions then
+    lw, lh = love.graphics.getDimensions()
+  end
+  print(string.format('[BALATRO_BOOT] load_done ms=%.1f win=%dx%d', M.stats.load_ms, lw or 0, lh or 0))
   if love.timer then love.timer.step() end
 
   local dt = 0
@@ -3502,24 +3545,8 @@ function love.run()
     M.stats.frame_ms = M.stats.frame_ms + (frame_dt_wall - M.stats.frame_ms) * 0.08
     M.stats.fps = (love.timer and love.timer.getFPS()) or 0
 
-    -- Pause rendering & save battery while backgrounded
-    if IS_ANDROID and (not app_focused or not app_visible) then
-      if love.event then
-        love.event.pump()
-        for name, a, b, c, d, e, f in love.event.poll() do
-          if name == 'quit' then
-            if not love.quit or not love.quit() then return a or 0 end
-          elseif love.handlers[name] then
-            love.handlers[name](a, b, c, d, e, f)
-          end
-        end
-      end
-      love.timer.sleep(0.1)
-      return
-    end
-
     -- Event pump preserving press-before-release ordering for fast same-frame mobile taps
-    if love.event and G and G.CONTROLLER then
+    if love.event then
       love.event.pump()
       local pending_press = nil
       local pending_release = nil
