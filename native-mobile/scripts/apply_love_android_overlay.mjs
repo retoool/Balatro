@@ -12,7 +12,6 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const LOVE_DIR = path.resolve(process.argv[2] || path.join(ROOT, 'native-mobile', '.build', 'love-android'));
 const GAME_LOVE = path.join(ROOT, 'native-mobile', 'dist', 'game.love');
 const OVERLAY_DIR = path.join(ROOT, 'native-mobile', 'android-overlay');
-const ICON_SRC = path.join(ROOT, 'android', 'app', 'src', 'main', 'res');
 
 if (!fs.existsSync(LOVE_DIR)) {
   throw new Error(`love-android directory not found: ${LOVE_DIR}`);
@@ -41,15 +40,8 @@ console.log('==> Copied game.love ->', path.join(embedAssets, 'game.love'));
 copyDir(OVERLAY_DIR, LOVE_DIR);
 console.log('==> Applied android-overlay ->', LOVE_DIR);
 
-// 3. Copy adaptive launcher icon resources from existing android/ project
-const embedRes = path.join(LOVE_DIR, 'app', 'src', 'embed', 'res');
-for (const sub of ['drawable', 'mipmap-anydpi-v26']) {
-  const srcSub = path.join(ICON_SRC, sub);
-  if (fs.existsSync(srcSub)) {
-    copyDir(srcSub, path.join(embedRes, sub));
-  }
-}
-console.log('==> Copied launcher icon resources ->', embedRes);
+// 3. Adaptive + mipmap + round + love.png icons are bundled directly in android-overlay/app/src/embed/res/
+console.log('==> Launcher icon suite included via android-overlay (mdpi..xxxhdpi + round + adaptive v26)');
 
 // 4. Patch gradle.properties in love-android
 const gpPath = path.join(LOVE_DIR, 'gradle.properties');

@@ -43,9 +43,14 @@ jobs:
         working-directory: love-android
         run: bash ./gradlew assembleEmbedNoRecordDebug --no-daemon
 
+      - name: Prepare Formal APK Filename
+        run: |
+          mkdir -p dist-apk
+          cp love-android/app/build/outputs/apk/embedNoRecord/debug/app-embed-noRecord-debug.apk dist-apk/Balatro-v1.0.0.apk
+
       - name: Upload Native APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Balatro-native-love-android-debug
-          path: love-android/app/build/outputs/apk/embedNoRecord/debug/app-embed-noRecord-debug.apk
+          name: Balatro-v1.0.0-Android
+          path: dist-apk/Balatro-v1.0.0.apk
           if-no-files-found: error
