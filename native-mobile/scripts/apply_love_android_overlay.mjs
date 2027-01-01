@@ -71,10 +71,11 @@ gp = gp.replace(/^app\.name_byte_array\s*=.*$/m, '');
 fs.writeFileSync(gpPath, gp.trim() + '\n', 'utf8');
 console.log('==> Patched gradle.properties');
 
-// 5. Inject androidx.window:window-java + kotlin-bom into app/build.gradle (prevents kotlin-stdlib 1.6 vs 1.8 duplicate classes)
+// 5. Bump minSdk to 21 (androidx.window 1.2.0 requires >= 19) & inject window-java + kotlin-bom + Java 8 compileOptions
 const appGradlePath = path.join(LOVE_DIR, 'app', 'build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  gradle = gradle.replace(/\bminSdk\s+\d+\b/, 'minSdk 21');
   if (!gradle.includes('compileOptions')) {
     gradle = gradle.replace(
       /android\s*\{/,
