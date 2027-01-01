@@ -1,0 +1,51 @@
+name: Build Native LÖVE 11.5 Android APK
+
+on:
+  push:
+    branches:
+      - feat/native-love-mobile
+  workflow_dispatch:
+
+jobs:
+  build-native-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Balatro repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Package game.love (with GLSL ES 3 & CRT mobile bloom patches)
+        run: node native-mobile/build_love.mjs
+
+      - name: Checkout love2d/love-android (11.x with LuaJIT + SDL2 + GLES3)
+        uses: actions/checkout@v4
+        with:
+          repository: love2d/love-android
+          ref: 11.x
+          submodules: true
+          path: love-android
+
+      - name: Apply Balatro mobile overlay & embed game.love
+        run: node native-mobile/scripts/apply_love_android_overlay.mjs love-android
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Build Native Debug APK (arm64-v8a / armeabi-v7a / x86_64)
+        working-directory: love-android
+        run: bash ./gradlew assembleEmbedNoRecordDebug --no-daemon
+
+      - name: Upload Native APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Balatro-native-love-android-debug
+          path: love-android/app/build/outputs/apk/embedNoRecord/debug/app-embed-noRecord-debug.apk
+          if-no-files-found: error

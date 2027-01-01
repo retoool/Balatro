@@ -1,0 +1,2510 @@
+-- Native LÖVE 11.5 + LuaJIT Mobile Optimization & UX Layer for Balatro
+-- Runs purely on native LÖVE (Android love-android 11.x / desktop simulation) with ZERO browser dependencies.
+
+local M = {}
+
+-- ---------------------------------------------------------------------------
+-- CLI flags & platform detection
+-- ---------------------------------------------------------------------------
+local flags = {
+  mobile = false,
+  bench = false,
+  bench_out = nil,
+  shot_dir = nil,
+  safe_insets = nil,
+  fps_cap = nil,
+  render_cap = nil,
+  lang = nil,
+  perf_hud = false,
+}
+
+if type(arg) == 'table' then
+  for i = 1, #arg do
+    local a = tostring(arg[i] or '')
+    if a == '--mobile' then flags.mobile = true
+    elseif a == '--bench' then flags.bench = true; flags.mobile = true
+    elseif a == '--perf-hud' then flags.perf_hud = true
+    elseif a:sub(1, 12) == '--bench-out=' then flags.bench_out = a:sub(13)
+    elseif a:sub(1, 11) == '--shot-dir=' then flags.shot_dir = a:sub(12)
+    elseif a:sub(1, 14) == '--safe-insets=' then
+      local l, r, t, b = a:sub(15):match('([%d%.]+),([%d%.]+),([%d%.]+),([%d%.]+)')
+      if l then
+        flags.safe_insets = {
+          left = tonumber(l) or 0,
+          right = tonumber(r) or 0,
+          top = tonumber(t) or 0,
+          bottom = tonumber(b) or 0,
+        }
+      end
+    elseif a:sub(1, 10) == '--fps-cap=' then flags.fps_cap = tonumber(a:sub(11))
+    elseif a:sub(1, 13) == '--render-cap=' then flags.render_cap = tonumber(a:sub(14))
+    elseif a:sub(1, 7) == '--lang=' then flags.lang = a:sub(8)
+    end
+  end
+end
+
+local OS_NAME = (love and love.system and love.system.getOS()) or 'Unknown'
+local IS_ANDROID = (OS_NAME == 'Android')
+local IS_IOS = (OS_NAME == 'iOS')
+local IS_MOBILE_ENV = IS_ANDROID or IS_IOS or flags.mobile
+
+M.flags = flags
+M.IS_ANDROID = IS_ANDROID
+M.IS_MOBILE_ENV = IS_MOBILE_ENV
+
+-- Live telemetry shared with Perf HUD & mobile_bench.lua
+M.stats = {
+  fps = 0,
+  frame_ms = 0,
+  update_ms = 0,
+  draw_ms = 0,
+  bg_scale = 1,
+  canvas_scale = 1,
+  safe_left = 0,
+  safe_right = 0,
+  safe_top = 0,
+  safe_bottom = 0,
+  last_haptic_ms = 0,
+  haptic_count = 0,
+  two_finger_count = 0,
+  long_press_count = 0,
+  back_count = 0,
+}
+
+local function safe_call(obj, method, ...)
+  if obj and type(obj[method]) == 'function' then
+    return pcall(obj[method], obj, ...)
+  end
+  return false
+end
+
+-- ---------------------------------------------------------------------------
+-- 1. Micro-haptics (Android native vibrator, rate-limited)
+-- ---------------------------------------------------------------------------
+local last_vibrate_time = -1
+function M.haptic(duration_sec)
+  if not IS_MOBILE_ENV then return end
+  if G and G.SETTINGS and G.SETTINGS.mobile_haptics == false then return end
+  local now = (love.timer and love.timer.getTime()) or 0
+  if now - last_vibrate_time < 0.04 then return end
+  last_vibrate_time = now
+  local d = duration_sec or 0.012
+  M.stats.haptic_count = M.stats.haptic_count + 1
+  M.stats.last_haptic_ms = d * 1000
+  if IS_ANDROID and love.system and type(love.system.vibrate) == 'function' then
+    pcall(love.system.vibrate, d)
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- 2. Toast banner & Live Perf HUD (native crisp overlay after CRT pass)
+-- ---------------------------------------------------------------------------
+local toast_text = nil
+local toast_until = 0
+local perf_hud_on = flags.perf_hud
+local overlay_font = nil
+local hud_font = nil
+
+local function get_overlay_font()
+  if overlay_font then return overlay_font end
+  local ok, f = pcall(love.graphics.newFont, 'resources/fonts/NotoSansSC-Bold.ttf', 20)
+  if ok and f then overlay_font = f; return f end
+  overlay_font = love.graphics.getFont()
+  return overlay_font
+end
+
+local function get_hud_font()
+  if hud_font then return hud_font end
+  local ok, f = pcall(love.graphics.newFont, 'resources/fonts/m6x11plus.ttf', 18)
+  if ok and f then hud_font = f; return f end
+  hud_font = love.graphics.getFont()
+  return hud_font
+end
+
+function M.show_toast(msg, duration_sec)
+  toast_text = tostring(msg or '')
+  toast_until = ((love.timer and love.timer.getTime()) or 0) + (duration_sec or 2.0)
+end
+
+local function draw_native_overlays()
+  local w, h = love.graphics.getDimensions()
+  local now = (love.timer and love.timer.getTime()) or 0
+
+  -- Live Perf HUD (toggle via F3 or 3-finger tap)
+  if perf_hud_on and love.graphics.getStats then
+    local st = love.graphics.getStats()
+    local f = get_hud_font()
+    local prev_f = love.graphics.getFont()
+    love.graphics.push()
+    love.graphics.origin()
+    love.graphics.setShader()
+    love.graphics.setFont(f)
+    local line1 = string.format('FPS %d (%.1fms) | upd %.2fms  drw %.2fms',
+      math.floor(M.stats.fps + 0.5), M.stats.frame_ms, M.stats.update_ms, M.stats.draw_ms)
+    local line2 = string.format('DC %d  CS %d  SH %d | tex %.0fMB  gc %.1fMB | scale %.2f/%.2f',
+      st.drawcalls or 0, st.canvasswitches or 0, st.shaderswitches or 0,
+      (st.texturememory or 0) / (1024 * 1024),
+      collectgarbage('count') / 1024,
+      M.stats.canvas_scale, M.stats.bg_scale)
+    local x = math.max(12, M.stats.safe_left + 12)
+    local y = math.max(10, M.stats.safe_top + 10)
+    local bw = math.max(f:getWidth(line1), f:getWidth(line2)) + 16
+    love.graphics.setColor(0, 0, 0, 0.62)
+    love.graphics.rectangle('fill', x, y, bw, 42, 6, 6)
+    love.graphics.setColor(0.45, 1.0, 0.55, 1)
+    love.graphics.print(line1, x + 8, y + 4)
+    love.graphics.setColor(0.92, 0.94, 0.98, 0.95)
+    love.graphics.print(line2, x + 8, y + 22)
+    love.graphics.setColor(1, 1, 1, 1)
+    love.graphics.setFont(prev_f)
+    love.graphics.pop()
+  end
+
+  -- Double-back toast banner
+  if toast_text and now < toast_until then
+    local f = get_overlay_font()
+    local prev_f = love.graphics.getFont()
+    love.graphics.push()
+    love.graphics.origin()
+    love.graphics.setShader()
+    love.graphics.setFont(f)
+    local tw = f:getWidth(toast_text)
+    local th = f:getHeight()
+    local pad_x, pad_y = 20, 10
+    local bw, bh = tw + pad_x * 2, th + pad_y * 2
+    local bx = (w - bw) * 0.5
+    local by = h - bh - math.max(28, M.stats.safe_bottom + 24)
+    local alpha = math.min(1, (toast_until - now) * 3)
+    love.graphics.setColor(0.08, 0.1, 0.12, 0.86 * alpha)
+    love.graphics.rectangle('fill', bx, by, bw, bh, 10, 10)
+    love.graphics.setColor(1, 1, 1, alpha)
+    love.graphics.print(toast_text, bx + pad_x, by + pad_y)
+    love.graphics.setFont(prev_f)
+    love.graphics.pop()
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- 3. Platform defaults & safe area helpers
+-- ---------------------------------------------------------------------------
+local function get_safe_insets()
+  if flags.safe_insets then
+    local ins = flags.safe_insets
+    M.stats.safe_left = ins.left
+    M.stats.safe_right = ins.right
+    M.stats.safe_top = ins.top
+    M.stats.safe_bottom = ins.bottom
+    return ins.left, ins.right, ins.top, ins.bottom
+  end
+  local w, h = love.graphics.getDimensions()
+  if love.window and type(love.window.getSafeArea) == 'function' then
+    local ok, sx, sy, sw, sh = pcall(love.window.getSafeArea)
+    if ok and sx and sy and sw and sh and sw > 0 and sh > 0 then
+      local l = math.max(0, sx)
+      local t = math.max(0, sy)
+      local r = math.max(0, w - (sx + sw))
+      local b = math.max(0, h - (sy + sh))
+      M.stats.safe_left, M.stats.safe_right, M.stats.safe_top, M.stats.safe_bottom = l, r, t, b
+      return l, r, t, b
+    end
+  end
+  return 0, 0, 0, 0
+end
+
+local function is_mobile_mode()
+  if IS_MOBILE_ENV then return true end
+  local w = (G and G.__mob_win_w) or 0
+  local h = (G and G.__mob_win_h) or 999
+  if w > 0 and h > 0 then
+    local ratio = w / h
+    if h <= 640 and ratio > 1.80 then return true end
+    if math.min(w, h) <= 840 and ratio <= 1.25 then return true end
+  end
+  return false
+end
+
+local function get_render_cap()
+  if flags.render_cap ~= nil then return flags.render_cap end
+  if G and G.SETTINGS and G.SETTINGS.mobile_render_cap ~= nil then
+    return G.SETTINGS.mobile_render_cap
+  end
+  return IS_ANDROID and 960 or 0
+end
+
+local function detect_first_run_lang()
+  if flags.lang and flags.lang ~= '' then return flags.lang end
+  local env_lang = ((os.getenv('LANG') or '') .. ' ' .. (os.getenv('LC_ALL') or '')):lower()
+  if env_lang:find('zh_tw') or env_lang:find('zh_hk') or env_lang:find('zh%-hant') then
+    return 'zh_TW'
+  elseif env_lang:find('zh') then
+    return 'zh_CN'
+  elseif env_lang:find('ja') then
+    return 'ja'
+  elseif env_lang:find('ko') then
+    return 'ko'
+  end
+  return 'zh_CN'
+end
+
+-- Replace fengari/desktop busy-spin GC with a gentle incremental LuaJIT step
+nuGC = function()
+  collectgarbage('step', 8)
+end
+
+-- Disable desktop-only flags on mobile
+if G then
+  if IS_MOBILE_ENV then
+    G.F_QUIT_BUTTON = false
+    G.F_VIDEO_SETTINGS = false
+    G.F_DISCORD = false
+    G.F_CRASH_REPORTS = false
+    G.F_HTTP_SCORES = false
+    G.F_NO_ACHIEVEMENTS = true
+    G.F_ENABLE_PERF_OVERLAY = false
+    G.F_VERBOSE = false
+    G.F_SOUND_THREAD = true
+    G.F_SAVE_TIMER = 5
+    G.F_MOBILE_UI = true
+    G.MIN_CLICK_DIST = 1.8
+    G.COLLISION_BUFFER = 0.14
+    G.HIGHLIGHT_H = 0.28 * (G.CARD_H or 2.751)
+    G.FPS_CAP = flags.fps_cap or (flags.bench and 1000 or 60)
+    G.SETTINGS.GRAPHICS.texture_scaling = 2
+    G.SETTINGS.mobile_haptics = true
+    G.SETTINGS.mobile_render_cap = IS_ANDROID and 960 or 0
+    if flags.bench then
+      G.SETTINGS.skip_splash = 'Yes'
+      G.SETTINGS.tutorial_complete = true
+      G.SETTINGS.language = flags.lang or 'zh_CN'
+      G.SETTINGS.GAMESPEED = 4
+    elseif not (love.filesystem and love.filesystem.getInfo and love.filesystem.getInfo('settings.jkr')) then
+      G.SETTINGS.language = detect_first_run_lang()
+    end
+  end
+end
+
+-- Force 2x textures & safe first-run settings
+if Game and type(Game.set_globals) == 'function' then
+  local raw_set_globals = Game.set_globals
+  function Game:set_globals()
+    local ret = raw_set_globals(self)
+    if IS_MOBILE_ENV then
+      self.F_QUIT_BUTTON = false
+      self.F_VIDEO_SETTINGS = false
+      self.F_DISCORD = false
+      self.F_CRASH_REPORTS = false
+      self.F_HTTP_SCORES = false
+      self.F_NO_ACHIEVEMENTS = true
+      self.F_ENABLE_PERF_OVERLAY = false
+      self.F_VERBOSE = false
+      self.F_SOUND_THREAD = true
+      self.F_SAVE_TIMER = 5
+      self.F_MOBILE_UI = true
+      self.SETTINGS.language = detect_first_run_lang()
+      self.SETTINGS.GRAPHICS.texture_scaling = 2
+      self.SETTINGS.mobile_haptics = true
+      self.SETTINGS.mobile_render_cap = IS_ANDROID and 960 or 0
+      self.FPS_CAP = flags.fps_cap or (flags.bench and 1000 or 60)
+    end
+    return ret
+  end
+end
+
+if Game and type(Game.set_language) == 'function' then
+  local raw_set_language = Game.set_language
+  function Game:set_language()
+    if flags.lang and flags.lang ~= '' then
+      self.SETTINGS.language = flags.lang
+    elseif flags.bench then
+      self.SETTINGS.language = 'zh_CN'
+    end
+    return raw_set_language(self)
+  end
+end
+
+if Game and type(Game.set_render_settings) == 'function' then
+  local raw_set_render = Game.set_render_settings
+  function Game:set_render_settings()
+    if self.SETTINGS and self.SETTINGS.GRAPHICS then
+      self.SETTINGS.GRAPHICS.texture_scaling = 2
+    end
+    return raw_set_render(self)
+  end
+end
+
+-- Protect Android / simulated mobile window mode from desktop updateMode()
+if G and G.FUNCS and type(G.FUNCS.apply_window_changes) == 'function' then
+  local raw_apply_win = G.FUNCS.apply_window_changes
+  G.FUNCS.apply_window_changes = function(_initial)
+    if not IS_MOBILE_ENV then
+      return raw_apply_win(_initial)
+    end
+    G.SETTINGS.QUEUED_CHANGE = {}
+    if _initial then
+      if love.window and love.window.setVSync then
+        pcall(love.window.setVSync, flags.bench and 0 or 1)
+      end
+    else
+      love.resize(love.graphics.getDimensions())
+      if G.save_settings then pcall(G.save_settings, G) end
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- 4. Native Android Lifecycle & Low-Memory Power Management
+-- ---------------------------------------------------------------------------
+local app_focused = true
+local app_visible = true
+local back_press_last = -10
+
+local function force_save_all()
+  if not G then return end
+  if type(G.save_settings) == 'function' then pcall(G.save_settings, G) end
+  if type(G.save_progress) == 'function' then pcall(G.save_progress, G) end
+  if G.STAGE == (G.STAGES and G.STAGES.RUN) and type(G.save_run) == 'function' then
+    pcall(G.save_run, G)
+  end
+end
+M.force_save_all = force_save_all
+
+function love.focus(f)
+  app_focused = f
+  if not f then
+    force_save_all()
+    if IS_MOBILE_ENV and love.audio then pcall(love.audio.pause) end
+  else
+    if IS_MOBILE_ENV and love.audio then pcall(love.audio.play) end
+  end
+end
+
+function love.visible(v)
+  app_visible = v
+  if not v then
+    force_save_all()
+    if IS_MOBILE_ENV and love.audio then pcall(love.audio.pause) end
+  else
+    if IS_MOBILE_ENV and love.audio then pcall(love.audio.play) end
+  end
+end
+
+function love.lowmemory()
+  collectgarbage('collect')
+end
+
+-- Layered Android Back button handler
+local function handle_back_key()
+  M.stats.back_count = M.stats.back_count + 1
+  if not G then return end
+  -- 1. Close pinned card tooltip
+  if G.__atb_pinned_card and ATB_CLEAR_PINNED_TOOLTIP then
+    ATB_CLEAR_PINNED_TOOLTIP()
+    M.haptic(0.010)
+    return
+  end
+  -- 2. Close floating deck preview
+  if G.deck_preview and G.FUNCS and G.FUNCS.atb_close_deck_preview then
+    G.FUNCS.atb_close_deck_preview()
+    M.haptic(0.010)
+    return
+  end
+  -- 3. Close overlay menu
+  if G.OVERLAY_MENU and G.FUNCS and G.FUNCS.exit_overlay_menu then
+    G.FUNCS.exit_overlay_menu()
+    M.haptic(0.012)
+    return
+  end
+  -- 4. In active run -> open pause options menu
+  if G.STATES and G.STATE ~= G.STATES.MENU and G.STATE ~= G.STATES.SPLASH
+     and G.FUNCS and G.FUNCS.options then
+    G.FUNCS.options()
+    M.haptic(0.012)
+    return
+  end
+  -- 5. On main menu -> double press within 2.0s exits cleanly
+  local now = (love.timer and love.timer.getTime()) or 0
+  if now - back_press_last <= 2.0 then
+    force_save_all()
+    love.event.quit(0)
+  else
+    back_press_last = now
+    local lang = (G.SETTINGS and G.SETTINGS.language) or 'zh_CN'
+    local msg = (lang == 'zh_CN' or lang == 'zh_TW') and '再按一次返回退出' or 'Press Back again to exit'
+    M.show_toast(msg, 2.0)
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- 5. Native Mobile UI, Ergonomics, Tooltip Pinning & Foldable Layout
+-- ---------------------------------------------------------------------------
+do
+  local MOBILE_CARD_SIZE_MULT = 1.07
+  local MOBILE_CARD_VISUAL_SCALE = 1.04
+  local DESKTOP_CARD_VISUAL_SCALE = 0.95
+  local bypass_pin_guard = false
+
+  local function sync_mobile_ergonomics(mobile_mode)
+    if not G then return end
+    local card_h = G.CARD_H or 2.751
+    if mobile_mode then
+      G.MIN_CLICK_DIST = 1.8
+      G.COLLISION_BUFFER = 0.14
+      G.HIGHLIGHT_H = 0.28 * card_h
+      G.F_MOBILE_UI = true
+    else
+      G.MIN_CLICK_DIST = 0.9
+      G.COLLISION_BUFFER = 0.05
+      G.HIGHLIGHT_H = 0.2 * card_h
+      G.F_MOBILE_UI = false
+    end
+  end
+
+  local function sync_cards_scale(scale)
+    if not G then return end
+    local seen = {}
+    local function apply_list(list)
+      if type(list) ~= 'table' then return end
+      for i = 1, #list do
+        local c = list[i]
+        if c and not seen[c] and c.T then
+          seen[c] = true
+          c.T.scale = scale
+          if c.VT then c.VT.scale = scale end
+        end
+      end
+    end
+    apply_list(G.playing_cards)
+    if G.jokers then apply_list(G.jokers.cards) end
+    if G.consumeables then apply_list(G.consumeables.cards) end
+    if G.hand then apply_list(G.hand.cards) end
+    if G.play then apply_list(G.play.cards) end
+  end
+
+  function ATB_CLEAR_PINNED_TOOLTIP(except_card)
+    if not G or not G.__atb_pinned_card then return end
+    local prev = G.__atb_pinned_card
+    if prev == except_card then return end
+    G.__atb_pinned_card = nil
+    prev.__mob_lp_pinned = nil
+    bypass_pin_guard = true
+    if not prev.REMOVED and type(prev.stop_hover) == 'function' then
+      pcall(prev.stop_hover, prev)
+    end
+    bypass_pin_guard = false
+  end
+
+  function ATB_PIN_CARD_TOOLTIP(card)
+    if not is_mobile_mode() or not card or card.REMOVED then return end
+    if card.facing ~= 'front' or card.no_ui then return end
+    if G and (card.area == G.deck or card.area == G.discard or G.debug_tooltip_toggle) then return end
+
+    ATB_CLEAR_PINNED_TOOLTIP(card)
+    G.__atb_pinned_card = card
+
+    if card.children and card.children.h_popup then
+      local popup = card.children.h_popup
+      if card.align_h_popup and popup.alignment then
+        local cfg = card:align_h_popup()
+        if cfg then
+          card.config.h_popup_config = cfg
+          popup.alignment.type = cfg.type
+          popup.alignment.offset = cfg.offset
+          popup.alignment.prev_type = nil
+          safe_call(popup, 'align_to_major')
+        end
+      end
+    elseif Node and type(Node.hover) == 'function' then
+      pcall(function()
+        if card.generate_UIBox_ability_table then
+          card.ability_UIBox_table = card:generate_UIBox_ability_table()
+        end
+        if G and G.UIDEF and G.UIDEF.card_h_popup then
+          card.config.h_popup = G.UIDEF.card_h_popup(card)
+        end
+        if card.align_h_popup then
+          card.config.h_popup_config = card:align_h_popup()
+        end
+        Node.hover(card)
+      end)
+    end
+  end
+
+  -- Enlarge cards slightly and extend tap timeout for touch friendliness
+  if Card and type(Card.init) == 'function' then
+    local raw_card_init = Card.init
+    function Card:init(X, Y, W, H, card, center, params)
+      if is_mobile_mode() and W and H and G and G.CARD_W and G.CARD_H
+         and math.abs(W - G.CARD_W) < 0.05 and math.abs(H - G.CARD_H) < 0.05 then
+        W = W * MOBILE_CARD_SIZE_MULT
+        H = H * MOBILE_CARD_SIZE_MULT
+      end
+      local ret = raw_card_init(self, X, Y, W, H, card, center, params)
+      if is_mobile_mode() then
+        self.click_timeout = 0.6
+        self.T.scale = MOBILE_CARD_VISUAL_SCALE
+        if self.VT then self.VT.scale = self.T.scale end
+      end
+      return ret
+    end
+  end
+
+  -- Smart tooltip placement away from fingers and screen edges
+  if Card and type(Card.align_h_popup) == 'function' then
+    local raw_align_h_popup = Card.align_h_popup
+    function Card:align_h_popup()
+      if not is_mobile_mode() then
+        return raw_align_h_popup(self)
+      end
+      local area = self.area
+      local area_type = area and area.config and area.config.type
+      local popup_direction, ox, oy = 'tm', 0, -0.45
+
+      if (self.children and self.children.buy_button)
+         or area_type == 'shop'
+         or (G and area == G.pack_cards)
+         or (area and area.config and area.config.view_deck) then
+        if self.T and self.T.x < 7.5 then
+          popup_direction, ox, oy = 'cr', 0.25, 0
+        else
+          popup_direction, ox, oy = 'cl', -0.25, 0
+        end
+      elseif G and area == G.hand then
+        popup_direction, ox, oy = 'tm', 0, (self.highlighted and -0.35 or -0.40)
+      elseif (G and (area == G.jokers or area == G.consumeables))
+             or (self.T and G and G.CARD_H and self.T.y < G.CARD_H * 0.8) then
+        if (G and area == G.consumeables) or (self.T and G and G.TILE_W and self.T.x > G.TILE_W * 0.55) then
+          popup_direction, ox, oy = 'cl', -0.25, 0.25
+        else
+          popup_direction, ox, oy = 'bm', 0, 0.35
+        end
+      end
+
+      return {
+        major = (self.children and self.children.focused_ui) or self,
+        parent = self,
+        xy_bond = 'Strong',
+        r_bond = 'Weak',
+        wh_bond = 'Weak',
+        offset = { x = ox, y = oy },
+        type = popup_direction,
+      }
+    end
+  end
+
+  if Card and type(Card.highlight) == 'function' then
+    local raw_card_highlight = Card.highlight
+    function Card:highlight(is_highlighted)
+      local ret = raw_card_highlight(self, is_highlighted)
+      if is_mobile_mode() then
+        if is_highlighted then
+          ATB_PIN_CARD_TOOLTIP(self)
+          M.haptic(0.012)
+        elseif G and G.__atb_pinned_card == self then
+          ATB_CLEAR_PINNED_TOOLTIP()
+        end
+      end
+      return ret
+    end
+  end
+
+  if Card and type(Card.click) == 'function' then
+    local raw_card_click = Card.click
+    function Card:click()
+      local ret = raw_card_click(self)
+      if is_mobile_mode() and G and self.facing == 'front'
+         and self.area ~= G.hand and self.area ~= G.deck and self.area ~= G.discard
+         and not self.highlighted then
+        if G.__atb_pinned_card == self then
+          ATB_CLEAR_PINNED_TOOLTIP()
+        else
+          ATB_PIN_CARD_TOOLTIP(self)
+          M.haptic(0.012)
+        end
+      end
+      return ret
+    end
+  end
+
+  if Card and type(Card.hover) == 'function' then
+    local raw_card_hover = Card.hover
+    function Card:hover()
+      if is_mobile_mode() and self.children and self.children.h_popup then
+        return
+      end
+      return raw_card_hover(self)
+    end
+  end
+
+  if Card and type(Card.stop_hover) == 'function' then
+    local raw_card_stop_hover = Card.stop_hover
+    function Card:stop_hover()
+      if not bypass_pin_guard and is_mobile_mode() and G and G.__atb_pinned_card == self
+         and not self.REMOVED and not G.OVERLAY_MENU
+         and (self.highlighted or self.__mob_lp_pinned or (self.area ~= G.hand and self.area ~= G.deck and self.area ~= G.discard)) then
+        return
+      end
+      if G and G.__atb_pinned_card == self then
+        G.__atb_pinned_card = nil
+      end
+      self.__mob_lp_pinned = nil
+      return raw_card_stop_hover(self)
+    end
+  end
+
+  if Card and type(Card.remove) == 'function' then
+    local raw_card_remove = Card.remove
+    function Card:remove()
+      if G and G.__atb_pinned_card == self then
+        ATB_CLEAR_PINNED_TOOLTIP()
+      end
+      return raw_card_remove(self)
+    end
+  end
+
+  -- Haptics on Play / Discard
+  if G and G.FUNCS then
+    for _, fname in ipairs({ 'play_cards_from_highlighted', 'discard_cards_from_highlighted' }) do
+      if type(G.FUNCS[fname]) == 'function' then
+        local raw_fn = G.FUNCS[fname]
+        G.FUNCS[fname] = function(...)
+          M.haptic(0.022)
+          return raw_fn(...)
+        end
+      end
+    end
+  end
+
+  local function point_in_box(px, py, obj, pad)
+    local denom = (G and G.TILESCALE and G.TILESIZE) and (G.TILESCALE * G.TILESIZE) or 0
+    local b = obj and (obj.VT or obj.T)
+    if not px or not py or denom <= 0 or not b or not b.w or not b.h or b.w <= 0 or b.h <= 0 then
+      return false
+    end
+    local ox = (obj.container and obj.container ~= obj and obj.container.T and obj.container.T.x) or 0
+    local oy = (obj.container and obj.container ~= obj and obj.container.T and obj.container.T.y) or 0
+    local wx = px / denom - ox
+    local wy = py / denom - oy
+    local p = pad or 0.15
+    return wx >= b.x - p and wx <= b.x + b.w + p and wy >= b.y - p and wy <= b.y + b.h + p
+  end
+
+  if Controller and type(Controller.L_cursor_press) == 'function' then
+    local raw_L_press = Controller.L_cursor_press
+    function Controller:L_cursor_press(x, y)
+      local px = x or (self.cursor_position and self.cursor_position.x)
+      local py = y or (self.cursor_position and self.cursor_position.y)
+
+      -- Tap dimmed backdrop outside full deck modal to close immediately
+      if is_mobile_mode() and G and G.VIEWING_DECK and G.OVERLAY_MENU and G.OVERLAY_MENU.UIRoot
+         and G.FUNCS and type(G.FUNCS.exit_overlay_menu) == 'function' then
+        local root = G.OVERLAY_MENU.UIRoot
+        local box = root.children and root.children[1]
+        if box and (box.VT or box.T) and not point_in_box(px, py, box, 0.15) then
+          ATB_CLEAR_PINNED_TOOLTIP()
+          G.FUNCS.exit_overlay_menu()
+          M.haptic(0.010)
+          return
+        end
+      end
+
+      local ret = raw_L_press(self, x, y)
+      local target = self.cursor_down and self.cursor_down.target
+
+      if is_mobile_mode() and G and G.deck_preview and not G.OVERLAY_MENU then
+        local on_deck = (target == G.deck) or (target and target.area == G.deck) or point_in_box(px, py, G.deck, 0.2)
+        local on_preview = point_in_box(px, py, G.deck_preview, 0.15)
+        if not on_deck and not on_preview and G.FUNCS and type(G.FUNCS.atb_close_deck_preview) == 'function' then
+          G.FUNCS.atb_close_deck_preview()
+        end
+      end
+
+      if is_mobile_mode() and G and G.__atb_pinned_card and target ~= G.__atb_pinned_card then
+        ATB_CLEAR_PINNED_TOOLTIP()
+      end
+      return ret
+    end
+  end
+
+  -- Suppress desktop hover deck popup on mobile; single tap toggles hands-free preview
+  if Game and type(Game.update_selecting_hand) == 'function' then
+    local raw_update_selecting_hand = Game.update_selecting_hand
+    function Game:update_selecting_hand(dt)
+      if not is_mobile_mode() then
+        return raw_update_selecting_hand(self, dt)
+      end
+      local top_card = self.deck and self.deck.cards and self.deck.cards[1]
+      local card_collide = top_card and top_card.states and top_card.states.collide
+      local saved_collide = card_collide and card_collide.is
+      if card_collide then card_collide.is = false end
+      local ok, ret = pcall(raw_update_selecting_hand, self, dt)
+      if card_collide then card_collide.is = saved_collide end
+      if not ok then error(ret) end
+      if G and G.OVERLAY_MENU and self.deck_preview and G.FUNCS and G.FUNCS.atb_close_deck_preview then
+        G.FUNCS.atb_close_deck_preview()
+      end
+      return ret
+    end
+  end
+
+  if G and G.FUNCS and type(G.FUNCS.deck_info) == 'function' then
+    local raw_deck_info = G.FUNCS.deck_info
+
+    G.FUNCS.atb_close_deck_preview = function()
+      if G.deck_preview then
+        safe_call(G.deck_preview, 'remove')
+        G.deck_preview = nil
+      end
+      if G.buttons and G.buttons.states then
+        G.buttons.states.visible = true
+      end
+    end
+
+    G.FUNCS.atb_open_full_deck = function(e)
+      ATB_CLEAR_PINNED_TOOLTIP()
+      G.FUNCS.atb_close_deck_preview()
+      return raw_deck_info(e)
+    end
+
+    G.FUNCS.deck_info = function(e)
+      if not is_mobile_mode() then
+        return raw_deck_info(e)
+      end
+      if G.deck_preview then
+        G.FUNCS.atb_close_deck_preview()
+        return
+      end
+      ATB_CLEAR_PINNED_TOOLTIP()
+      if G.buttons and G.buttons.states then
+        G.buttons.states.visible = false
+      end
+      if G.UIDEF and G.UIDEF.deck_preview then
+        local unit_px = (G.TILESIZE and G.TILESCALE) and (G.TILESIZE * G.TILESCALE) or 1
+        local vis_w = (G.__mob_win_w or 0) / math.max(1, unit_px)
+        local wide_mobile = vis_w > 22.8
+        G.deck_preview = UIBox{
+          definition = G.UIDEF.deck_preview(),
+          config = {
+            align = 'cm',
+            offset = { x = wide_mobile and 1.6 or 0, y = -1.1 },
+            major = G.ROOM_ATTACH,
+            bond = 'Weak',
+          },
+        }
+        M.haptic(0.010)
+      end
+    end
+  end
+
+  if G and G.UIDEF and type(G.UIDEF.deck_preview) == 'function' then
+    local raw_deck_preview = G.UIDEF.deck_preview
+    G.UIDEF.deck_preview = function(args)
+      local t = raw_deck_preview(args)
+      if not is_mobile_mode() or not t or not t.nodes or not t.nodes[1] or not t.nodes[1].nodes then
+        return t
+      end
+      local lang = (G.SETTINGS and G.SETTINGS.language) or 'en-us'
+      -- Use localize() so characters are guaranteed to exist in Balatro's subsetted CJK fonts (avoids missing glyph boxes)
+      local detail_label = localize('b_full_deck')
+      local close_label = localize('b_back')
+
+      local action_row = {
+        n = G.UIT.R,
+        config = { align = 'cm', padding = 0.06 },
+        nodes = {
+          { n = G.UIT.C, config = { id = 'atb_deck_detail_btn', align = 'cm', minw = 2.6, minh = 0.62, padding = 0.08, r = 0.1, hover = true, colour = G.C.BLUE, button = 'atb_open_full_deck', shadow = true }, nodes = {
+            { n = G.UIT.T, config = { text = detail_label, scale = 0.36, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+          }},
+          { n = G.UIT.C, config = { minw = 0.16 }, nodes = {} },
+          { n = G.UIT.C, config = { id = 'atb_deck_close_btn', align = 'cm', minw = 1.5, minh = 0.62, padding = 0.08, r = 0.1, hover = true, colour = G.C.JOKER_GREY, button = 'atb_close_deck_preview', shadow = true }, nodes = {
+            { n = G.UIT.T, config = { text = close_label, scale = 0.36, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+          }},
+        },
+      }
+      local inner_nodes = t.nodes[1].nodes
+      local max_idx = 0
+      for k in pairs(inner_nodes) do
+        if type(k) == 'number' and k > max_idx then max_idx = k end
+      end
+      inner_nodes[max_idx + 1] = action_row
+      return t
+    end
+  end
+
+  if G and G.UIDEF and type(G.UIDEF.deck_info) == 'function' then
+    local raw_deck_info_uidef = G.UIDEF.deck_info
+    G.UIDEF.deck_info = function(_show_remaining)
+      if not is_mobile_mode() then
+        return raw_deck_info_uidef(_show_remaining)
+      end
+      return create_UIBox_generic_options({
+        padding = 0.12,
+        contents = {
+          create_tabs({
+            tabs = _show_remaining and {
+              { label = localize('b_remaining'), chosen = true, tab_definition_function = G.UIDEF.view_deck, tab_definition_function_args = true },
+              { label = localize('b_full_deck'), tab_definition_function = G.UIDEF.view_deck },
+            } or {
+              { label = localize('b_full_deck'), chosen = true, tab_definition_function = G.UIDEF.view_deck },
+            },
+            tab_h = 6.2,
+            snap_to_nav = true,
+          }),
+        },
+      })
+    end
+  end
+
+  if G and G.UIDEF and type(G.UIDEF.view_deck) == 'function' then
+    local raw_view_deck = G.UIDEF.view_deck
+    G.UIDEF.view_deck = function(unplayed_only)
+      if not is_mobile_mode() then
+        return raw_view_deck(unplayed_only)
+      end
+
+      local unit_px = (G.TILESIZE and G.TILESCALE) and (G.TILESIZE * G.TILESCALE) or 1
+      local vis_w = (G.__mob_win_w or 0) / math.max(1, unit_px)
+      local wide_mobile = vis_w > 22.8
+      local row_w = (wide_mobile and 8.2 or 6.8) * G.CARD_W
+      local card_scale = wide_mobile and 0.78 or 0.74
+      local row_h = (wide_mobile and 0.68 or 0.64) * G.CARD_H
+
+      local deck_tables = {}
+      remove_nils(G.playing_cards)
+      G.VIEWING_DECK = true
+      table.sort(G.playing_cards, function(a, b) return a:get_nominal('suit') > b:get_nominal('suit') end)
+      local SUITS = { Spades = {}, Hearts = {}, Clubs = {}, Diamonds = {} }
+      local suit_map = { 'Spades', 'Hearts', 'Clubs', 'Diamonds' }
+      for _, v in ipairs(G.playing_cards) do
+        if v.base and v.base.suit and SUITS[v.base.suit] then
+          table.insert(SUITS[v.base.suit], v)
+        end
+      end
+      for j = 1, 4 do
+        local suit_cards = SUITS[suit_map[j]]
+        if suit_cards[1] then
+          local view_deck = CardArea(
+            G.ROOM.T.x + 0.2 * G.ROOM.T.w / 2, G.ROOM.T.h,
+            row_w, row_h,
+            { card_limit = #suit_cards, type = 'title', view_deck = true, highlight_limit = 0, card_w = G.CARD_W * card_scale, draw_layers = { 'card' } }
+          )
+          table.insert(deck_tables, {
+            n = G.UIT.R, config = { align = 'cm', padding = 0 }, nodes = {
+              { n = G.UIT.O, config = { object = view_deck } },
+            },
+          })
+          for i = 1, #suit_cards do
+            local sc = suit_cards[i]
+            if sc then
+              local greyed = nil
+              if unplayed_only and not ((sc.area and sc.area == G.deck) or (sc.ability and sc.ability.wheel_flipped)) then
+                greyed = true
+              end
+              local copy = copy_card(sc, nil, card_scale)
+              copy.greyed = greyed
+              copy.T.x = view_deck.T.x + view_deck.T.w / 2
+              copy.T.y = view_deck.T.y
+              copy:hard_set_T()
+              view_deck:emplace(copy)
+            end
+          end
+        end
+      end
+
+      local flip_col = G.C.WHITE
+      local suit_tallies = { Spades = 0, Hearts = 0, Clubs = 0, Diamonds = 0 }
+      local mod_suit_tallies = { Spades = 0, Hearts = 0, Clubs = 0, Diamonds = 0 }
+      local rank_tallies = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+      local mod_rank_tallies = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+      local rank_name_mapping = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 'J', 'Q', 'K', 'A' }
+      local face_tally, mod_face_tally = 0, 0
+      local num_tally, mod_num_tally = 0, 0
+      local ace_tally, mod_ace_tally = 0, 0
+      local wheel_flipped = 0
+
+      for _, v in ipairs(G.playing_cards) do
+        if (not v.ability or v.ability.name ~= 'Stone Card')
+           and (not unplayed_only or ((v.area and v.area == G.deck) or (v.ability and v.ability.wheel_flipped))) then
+          if v.ability and v.ability.wheel_flipped and unplayed_only then wheel_flipped = wheel_flipped + 1 end
+          suit_tallies[v.base.suit] = (suit_tallies[v.base.suit] or 0) + 1
+          mod_suit_tallies.Spades = (mod_suit_tallies.Spades or 0) + (v:is_suit('Spades') and 1 or 0)
+          mod_suit_tallies.Hearts = (mod_suit_tallies.Hearts or 0) + (v:is_suit('Hearts') and 1 or 0)
+          mod_suit_tallies.Clubs = (mod_suit_tallies.Clubs or 0) + (v:is_suit('Clubs') and 1 or 0)
+          mod_suit_tallies.Diamonds = (mod_suit_tallies.Diamonds or 0) + (v:is_suit('Diamonds') and 1 or 0)
+
+          local card_id = v:get_id()
+          face_tally = face_tally + ((card_id == 11 or card_id == 12 or card_id == 13) and 1 or 0)
+          mod_face_tally = mod_face_tally + (v:is_face() and 1 or 0)
+          if card_id > 1 and card_id < 11 then
+            num_tally = num_tally + 1
+            if not v.debuff then mod_num_tally = mod_num_tally + 1 end
+          end
+          if card_id == 14 then
+            ace_tally = ace_tally + 1
+            if not v.debuff then mod_ace_tally = mod_ace_tally + 1 end
+          end
+          if card_id >= 2 and card_id <= 14 then
+            rank_tallies[card_id - 1] = rank_tallies[card_id - 1] + 1
+            if not v.debuff then mod_rank_tallies[card_id - 1] = mod_rank_tallies[card_id - 1] + 1 end
+          end
+        end
+      end
+
+      local modded = (face_tally ~= mod_face_tally)
+        or (mod_suit_tallies.Spades ~= suit_tallies.Spades)
+        or (mod_suit_tallies.Hearts ~= suit_tallies.Hearts)
+        or (mod_suit_tallies.Clubs ~= suit_tallies.Clubs)
+        or (mod_suit_tallies.Diamonds ~= suit_tallies.Diamonds)
+      if wheel_flipped > 0 then flip_col = mix_colours(G.C.FILTER, G.C.WHITE, 0.7) end
+
+      local function make_rank_cell(idx)
+        local mod_delta = mod_rank_tallies[idx] ~= rank_tallies[idx]
+        return {
+          n = G.UIT.R, config = { align = 'cm', padding = 0.05 }, nodes = {
+            { n = G.UIT.C, config = { align = 'cm', r = 0.1, padding = 0.04, emboss = 0.04, minw = 0.48, colour = G.C.L_BLACK }, nodes = {
+              { n = G.UIT.T, config = { text = rank_name_mapping[idx], colour = G.C.JOKER_GREY, scale = 0.34, shadow = true } },
+            }},
+            { n = G.UIT.C, config = { align = 'cr', minw = 0.38 }, nodes = {
+              mod_delta and { n = G.UIT.O, config = { object = DynaText({ string = { { string = '' .. rank_tallies[idx], colour = flip_col }, { string = '' .. mod_rank_tallies[idx], colour = G.C.BLUE } }, colours = { G.C.RED }, scale = 0.38, y_offset = -2, silent = true, shadow = true, pop_in_rate = 10, pop_delay = 4 }) } }
+                or { n = G.UIT.T, config = { text = rank_tallies[idx] or 'NIL', colour = flip_col, scale = 0.42, shadow = true } },
+            }},
+          },
+        }
+      end
+
+      local rank_col_left, rank_col_right = {}, {}
+      for i = 13, 7, -1 do rank_col_left[#rank_col_left + 1] = make_rank_cell(i) end
+      for i = 6, 1, -1 do rank_col_right[#rank_col_right + 1] = make_rank_cell(i) end
+
+      local has_footer = modded or wheel_flipped > 0
+      return {
+        n = G.UIT.ROOT, config = { align = 'cm', colour = G.C.CLEAR }, nodes = {
+          { n = G.UIT.R, config = { align = 'cm', padding = 0.03 }, nodes = {} },
+          { n = G.UIT.R, config = { align = 'cm' }, nodes = {
+            { n = G.UIT.C, config = { align = 'cm', minw = 1.5, minh = 1.8, r = 0.1, colour = G.C.BLACK, emboss = 0.05 }, nodes = {
+              { n = G.UIT.C, config = { align = 'cm', padding = 0.08 }, nodes = {
+                { n = G.UIT.R, config = { align = 'cm', r = 0.1, colour = G.C.L_BLACK, emboss = 0.05, padding = 0.1 }, nodes = {
+                  { n = G.UIT.R, config = { align = 'cm' }, nodes = {
+                    { n = G.UIT.O, config = { object = DynaText({ string = G.GAME.selected_back.loc_name, colours = { G.C.WHITE }, bump = true, rotate = true, shadow = true, scale = 0.56 - string.len(G.GAME.selected_back.loc_name) * 0.01 }) } },
+                  }},
+                  { n = G.UIT.R, config = { align = 'cm', r = 0.1, padding = 0.08, minw = 2.4, minh = 0.95, colour = G.C.WHITE, emboss = 0.05 }, nodes = {
+                    { n = G.UIT.O, config = { object = UIBox{
+                      definition = G.GAME.selected_back:generate_UI(nil, 0.7, 0.48, G.GAME.challenge),
+                      config = { offset = { x = 0, y = 0 } },
+                    }}},
+                  }},
+                }},
+                { n = G.UIT.R, config = { align = 'cm', r = 0.1, outline_colour = G.C.L_BLACK, line_emboss = 0.05, outline = 1.5 }, nodes = {
+                  { n = G.UIT.R, config = { align = 'cm', minh = 0.05, padding = 0.05 }, nodes = {
+                    { n = G.UIT.O, config = { object = DynaText({ string = { { string = localize('k_base_cards'), colour = G.C.RED }, modded and { string = localize('k_effective'), colour = G.C.BLUE } or nil }, colours = { G.C.RED }, silent = true, scale = 0.36, pop_in_rate = 10, pop_delay = 4 }) } },
+                  }},
+                  { n = G.UIT.R, config = { align = 'cm', minh = 0.05, padding = 0.08 }, nodes = {
+                    tally_sprite({ x = 1, y = 0 }, { { string = '' .. ace_tally, colour = flip_col }, { string = '' .. mod_ace_tally, colour = G.C.BLUE } }, { localize('k_aces') }),
+                    tally_sprite({ x = 2, y = 0 }, { { string = '' .. face_tally, colour = flip_col }, { string = '' .. mod_face_tally, colour = G.C.BLUE } }, { localize('k_face_cards') }),
+                    tally_sprite({ x = 3, y = 0 }, { { string = '' .. num_tally, colour = flip_col }, { string = '' .. mod_num_tally, colour = G.C.BLUE } }, { localize('k_numbered_cards') }),
+                  }},
+                  { n = G.UIT.R, config = { align = 'cm', minh = 0.05, padding = 0.08 }, nodes = {
+                    tally_sprite({ x = 3, y = 1 }, { { string = '' .. suit_tallies.Spades, colour = flip_col }, { string = '' .. mod_suit_tallies.Spades, colour = G.C.BLUE } }, { localize('Spades', 'suits_plural') }),
+                    tally_sprite({ x = 0, y = 1 }, { { string = '' .. suit_tallies.Hearts, colour = flip_col }, { string = '' .. mod_suit_tallies.Hearts, colour = G.C.BLUE } }, { localize('Hearts', 'suits_plural') }),
+                  }},
+                  { n = G.UIT.R, config = { align = 'cm', minh = 0.05, padding = 0.08 }, nodes = {
+                    tally_sprite({ x = 2, y = 1 }, { { string = '' .. suit_tallies.Clubs, colour = flip_col }, { string = '' .. mod_suit_tallies.Clubs, colour = G.C.BLUE } }, { localize('Clubs', 'suits_plural') }),
+                    tally_sprite({ x = 1, y = 1 }, { { string = '' .. suit_tallies.Diamonds, colour = flip_col }, { string = '' .. mod_suit_tallies.Diamonds, colour = G.C.BLUE } }, { localize('Diamonds', 'suits_plural') }),
+                  }},
+                }},
+              }},
+              { n = G.UIT.C, config = { align = 'cm', padding = 0.04 }, nodes = rank_col_left },
+              { n = G.UIT.C, config = { align = 'cm', padding = 0.04 }, nodes = rank_col_right },
+              { n = G.UIT.B, config = { w = 0.08, h = 0.08 } },
+            }},
+            { n = G.UIT.B, config = { w = 0.16, h = 0.08 } },
+            { n = G.UIT.C, config = { align = 'cm', padding = 0.08, r = 0.1, colour = G.C.BLACK, emboss = 0.05 }, nodes = deck_tables },
+          }},
+          { n = G.UIT.R, config = { align = 'cm', minh = has_footer and 0.45 or 0.05, padding = has_footer and 0.04 or 0 }, nodes = {
+            modded and { n = G.UIT.R, config = { align = 'cm' }, nodes = {
+              { n = G.UIT.C, config = { padding = 0.2, r = 0.1, colour = mix_colours(G.C.BLUE, G.C.WHITE, 0.7) }, nodes = {} },
+              { n = G.UIT.T, config = { text = ' ' .. localize('ph_deck_preview_effective'), colour = G.C.WHITE, scale = 0.28 } },
+            }} or nil,
+            wheel_flipped > 0 and { n = G.UIT.R, config = { align = 'cm' }, nodes = {
+              { n = G.UIT.C, config = { padding = 0.2, r = 0.1, colour = flip_col }, nodes = {} },
+              { n = G.UIT.T, config = { text = ' ' .. (wheel_flipped > 1
+                and localize{ type = 'variable', key = 'deck_preview_wheel_plural', vars = { wheel_flipped } }
+                or localize{ type = 'variable', key = 'deck_preview_wheel_singular', vars = { wheel_flipped } }), colour = G.C.WHITE, scale = 0.28 } },
+            }} or nil,
+          }},
+        },
+      }
+    end
+  end
+
+  -- Compact mobile bottom hand action bar below G.hand
+  if type(create_UIBox_buttons) == 'function' then
+    local raw_create_UIBox_buttons = create_UIBox_buttons
+    create_UIBox_buttons = function(...)
+      if not is_mobile_mode() then
+        G.__mob_buttons_mobile = false
+        return raw_create_UIBox_buttons(...)
+      end
+      G.__mob_buttons_mobile = true
+      local text_scale = 0.42
+      local button_height = 0.96
+      local play_button = { n = G.UIT.C, config = { id = 'play_button', align = 'cm', minw = 2.5, minh = button_height, padding = 0.14, r = 0.1, hover = true, colour = G.C.BLUE, button = 'play_cards_from_highlighted', one_press = true, shadow = true, func = 'can_play' }, nodes = {
+        { n = G.UIT.R, config = { align = 'cm', padding = 0 }, nodes = {
+          { n = G.UIT.T, config = { text = localize('b_play_hand'), scale = text_scale, colour = G.C.UI.TEXT_LIGHT, focus_args = { button = 'x', orientation = 'bm' }, func = 'set_button_pip' } },
+        }},
+      }}
+      local discard_button = { n = G.UIT.C, config = { id = 'discard_button', align = 'cm', minw = 2.5, minh = button_height, padding = 0.14, r = 0.1, hover = true, colour = G.C.RED, button = 'discard_cards_from_highlighted', one_press = true, shadow = true, func = 'can_discard' }, nodes = {
+        { n = G.UIT.R, config = { align = 'cm', padding = 0 }, nodes = {
+          { n = G.UIT.T, config = { text = localize('b_discard'), scale = text_scale, colour = G.C.UI.TEXT_LIGHT, focus_args = { button = 'y', orientation = 'bm' }, func = 'set_button_pip' } },
+        }},
+      }}
+      local sort_panel = { n = G.UIT.C, config = { align = 'cm', padding = 0.06, r = 0.1, colour = G.C.UI.TRANSPARENT_DARK, outline = 1.5, outline_colour = mix_colours(G.C.WHITE, G.C.JOKER_GREY, 0.7), line_emboss = 1 }, nodes = {
+        { n = G.UIT.R, config = { align = 'cm', padding = 0 }, nodes = {
+          { n = G.UIT.R, config = { align = 'cm', padding = 0 }, nodes = {
+            { n = G.UIT.T, config = { text = localize('b_sort_hand'), scale = text_scale * 0.68, colour = G.C.UI.TEXT_LIGHT } },
+          }},
+          { n = G.UIT.R, config = { align = 'cm', padding = 0.05 }, nodes = {
+            { n = G.UIT.C, config = { align = 'cm', minh = 0.56, minw = 0.92, padding = 0.06, r = 0.1, hover = true, colour = G.C.ORANGE, button = 'sort_hand_value', shadow = true }, nodes = {
+              { n = G.UIT.T, config = { text = localize('k_rank'), scale = text_scale * 0.68, colour = G.C.UI.TEXT_LIGHT } },
+            }},
+            { n = G.UIT.C, config = { align = 'cm', minh = 0.56, minw = 0.92, padding = 0.06, r = 0.1, hover = true, colour = G.C.ORANGE, button = 'sort_hand_suit', shadow = true }, nodes = {
+              { n = G.UIT.T, config = { text = localize('k_suit'), scale = text_scale * 0.68, colour = G.C.UI.TEXT_LIGHT } },
+            }},
+          }},
+        }},
+      }}
+      local pos = G.SETTINGS and G.SETTINGS.play_button_pos
+      return {
+        n = G.UIT.ROOT,
+        config = { align = 'cm', minw = 1, minh = 0.3, padding = 0.08, r = 0.1, colour = G.C.CLEAR, _atb_hand_buttons = true },
+        nodes = {
+          pos == 1 and discard_button or play_button,
+          sort_panel,
+          pos == 1 and play_button or discard_button,
+        },
+      }
+    end
+  end
+
+  local function reset_area_uibox(area)
+    if area and area.children and area.children.area_uibox then
+      safe_call(area.children.area_uibox, 'remove')
+      area.children.area_uibox = nil
+    end
+  end
+
+  if UIBox and type(UIBox.init) == 'function' then
+    local raw_uibox_init = UIBox.init
+    function UIBox:init(args)
+      local is_deck_view_badge = false
+      if is_mobile_mode() and args and args.definition and args.definition.config and args.config then
+        local first_node = args.definition.nodes and args.definition.nodes[1]
+        if G and args.config.parent == G.deck and first_node and first_node.config and first_node.config.button == 'deck_info' then
+          args.definition = { n = G.UIT.ROOT, config = { align = 'cm', colour = G.C.CLEAR }, nodes = {} }
+          is_deck_view_badge = true
+        elseif args.definition.config._atb_hand_buttons then
+          args.config.align = 'bm'
+          args.config.offset = { x = 0, y = 0.68 }
+        elseif args.config.align == 'cm' and args.config.major and args.config.major == args.config.parent then
+          if G and args.config.parent == G.deck then
+            args.config.offset = { x = 0, y = 0.20 }
+          elseif G and args.config.parent == G.hand then
+            args.config.offset = { x = 0, y = 0.04 }
+          end
+        end
+      end
+      local ret = raw_uibox_init(self, args)
+      if is_deck_view_badge then
+        self.draw = function() end
+      end
+      return ret
+    end
+  end
+
+  if CardArea and type(CardArea.move) == 'function' then
+    local raw_cardarea_move = CardArea.move
+    function CardArea:move(dt)
+      if not is_mobile_mode() or not G or self ~= G.hand then
+        return raw_cardarea_move(self, dt)
+      end
+      local lift = (not G.deck_preview and (G.STATE == G.STATES.SELECTING_HAND or G.STATE == G.STATES.DRAW_TO_HAND)) and 1.84 or 0
+      local desired_y = G.TILE_H - G.hand.T.h - lift
+      local rdt = math.max(0, G.real_dt or dt or 0.016)
+      local alpha = math.min(1, 15 * rdt)
+      G.hand.T.y = alpha * desired_y + (1 - alpha) * G.hand.T.y
+      if math.abs(desired_y - G.hand.T.y) < 0.01 then G.hand.T.y = desired_y end
+      if G.STATE == G.STATES.TUTORIAL and G.play and G.play.T then
+        G.play.T.y = G.hand.T.y - 3.6
+      end
+      if Moveable and type(Moveable.move) == 'function' then Moveable.move(self, dt) end
+      if type(self.align_cards) == 'function' then self:align_cards() end
+    end
+  end
+
+  -- Compact anti-misclick mobile left HUD
+  if type(create_UIBox_HUD) == 'function' then
+    local raw_create_UIBox_HUD = create_UIBox_HUD
+    create_UIBox_HUD = function(...)
+      if not is_mobile_mode() then
+        G.__mob_hud_mobile = false
+        return raw_create_UIBox_HUD(...)
+      end
+      G.__mob_hud_mobile = true
+      local scale = 0.4
+      local stake_sprite = get_stake_sprite(G.GAME.stake or 1, 0.5)
+      local spacing = 0.13
+      local col_w = 2.15
+      local full_w = col_w * 2 + spacing
+      local temp_col = G.C.DYN_UI.BOSS_MAIN
+      local temp_col2 = G.C.DYN_UI.BOSS_DARK
+
+      local hand_block = {
+        n = G.UIT.R,
+        config = { align = 'cm', id = 'hand_text_area', colour = darken(G.C.BLACK, 0.1), r = 0.1, emboss = 0.05, padding = 0.03 },
+        nodes = {
+          { n = G.UIT.C, config = { align = 'cm' }, nodes = {
+            { n = G.UIT.R, config = { align = 'cm', minh = 0.65 }, nodes = {
+              { n = G.UIT.O, config = { id = 'hand_name', func = 'hand_text_UI_set', object = DynaText({ string = { { ref_table = G.GAME.current_round.current_hand, ref_value = 'handname_text' } }, colours = { G.C.UI.TEXT_LIGHT }, shadow = true, float = true, scale = scale * 1.4 }) } },
+              { n = G.UIT.O, config = { id = 'hand_chip_total', func = 'hand_chip_total_UI_set', object = DynaText({ string = { { ref_table = G.GAME.current_round.current_hand, ref_value = 'chip_total_text' } }, colours = { G.C.UI.TEXT_LIGHT }, shadow = true, float = true, scale = scale * 1.4 }) } },
+              { n = G.UIT.T, config = { ref_table = G.GAME.current_round.current_hand, ref_value = 'hand_level', scale = scale, colour = G.C.UI.TEXT_LIGHT, id = 'hand_level', shadow = true } },
+            }},
+            { n = G.UIT.R, config = { align = 'cm', minh = 0.85, padding = 0.05 }, nodes = {
+              { n = G.UIT.C, config = { align = 'cr', minw = 2.0, minh = 0.85, r = 0.1, colour = G.C.UI_CHIPS, id = 'hand_chip_area', emboss = 0.05 }, nodes = {
+                { n = G.UIT.O, config = { func = 'flame_handler', no_role = true, id = 'flame_chips', object = Moveable(0, 0, 0, 0), w = 0, h = 0 } },
+                { n = G.UIT.O, config = { id = 'hand_chips', func = 'hand_chip_UI_set', object = DynaText({ string = { { ref_table = G.GAME.current_round.current_hand, ref_value = 'chip_text' } }, colours = { G.C.UI.TEXT_LIGHT }, font = G.LANGUAGES['en-us'].font, shadow = true, float = true, scale = scale * 2.2 }) } },
+                { n = G.UIT.B, config = { w = 0.1, h = 0.1 } },
+              }},
+              { n = G.UIT.C, config = { align = 'cm' }, nodes = {
+                { n = G.UIT.T, config = { text = 'X', lang = G.LANGUAGES['en-us'], scale = scale * 1.9, colour = G.C.UI_MULT, shadow = true } },
+              }},
+              { n = G.UIT.C, config = { align = 'cl', minw = 2.0, minh = 0.85, r = 0.1, colour = G.C.UI_MULT, id = 'hand_mult_area', emboss = 0.05 }, nodes = {
+                { n = G.UIT.O, config = { func = 'flame_handler', no_role = true, id = 'flame_mult', object = Moveable(0, 0, 0, 0), w = 0, h = 0 } },
+                { n = G.UIT.B, config = { w = 0.1, h = 0.1 } },
+                { n = G.UIT.O, config = { id = 'hand_mult', func = 'hand_mult_UI_set', object = DynaText({ string = { { ref_table = G.GAME.current_round.current_hand, ref_value = 'mult_text' } }, colours = { G.C.UI.TEXT_LIGHT }, font = G.LANGUAGES['en-us'].font, shadow = true, float = true, scale = scale * 2.2 }) } },
+              }},
+            }},
+          }},
+        },
+      }
+
+      local dollars_chips_block = {
+        n = G.UIT.R,
+        config = { align = 'cm', r = 0.1, padding = 0, colour = temp_col, emboss = 0.05, id = 'row_dollars_chips' },
+        nodes = {
+          { n = G.UIT.C, config = { align = 'cm', padding = 0.08 }, nodes = {
+            { n = G.UIT.C, config = { align = 'cm', minw = 1.25 }, nodes = {
+              { n = G.UIT.R, config = { align = 'cm', padding = 0, maxw = 1.25 }, nodes = {
+                { n = G.UIT.T, config = { text = localize('k_round'), scale = 0.4, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+              }},
+              { n = G.UIT.R, config = { align = 'cm', padding = 0, maxw = 1.25 }, nodes = {
+                { n = G.UIT.T, config = { text = localize('k_lower_score'), scale = 0.4, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+              }},
+            }},
+            { n = G.UIT.C, config = { align = 'cm', minw = 3.1, minh = 0.65, r = 0.1, colour = temp_col2 }, nodes = {
+              { n = G.UIT.O, config = { w = 0.5, h = 0.5, object = stake_sprite, hover = true, can_collide = false } },
+              { n = G.UIT.B, config = { w = 0.1, h = 0.1 } },
+              { n = G.UIT.T, config = { ref_table = G.GAME, ref_value = 'chips_text', lang = G.LANGUAGES['en-us'], scale = 0.85, colour = G.C.WHITE, id = 'chip_UI_count', func = 'chip_UI_set', shadow = true } },
+            }},
+          }},
+        },
+      }
+
+      local info_title = tostring(localize('b_run_info_1') or '') .. tostring(localize('b_run_info_2') or '')
+      local buttons_row = {
+        n = G.UIT.R,
+        config = { align = 'cm', r = 0.1, colour = G.C.CLEAR, shadow = true, id = 'button_area', padding = 0.02 },
+        nodes = {
+          { n = G.UIT.C, config = { id = 'run_info_button', align = 'cm', minh = 0.72, minw = col_w, padding = 0.05, r = 0.1, hover = true, colour = G.C.RED, button = 'run_info', shadow = true }, nodes = {
+            { n = G.UIT.R, config = { align = 'cm', padding = 0, maxw = col_w - 0.15, focus_args = { button = G.F_GUIDE and 'guide' or 'back', orientation = 'bm' }, func = 'set_button_pip' }, nodes = {
+              { n = G.UIT.T, config = { text = info_title, scale = 0.95 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            }},
+          }},
+          { n = G.UIT.C, config = { minw = spacing }, nodes = {} },
+          { n = G.UIT.C, config = { align = 'cm', minh = 0.72, minw = col_w, padding = 0.05, r = 0.1, hover = true, colour = G.C.ORANGE, button = 'options', shadow = true }, nodes = {
+            { n = G.UIT.C, config = { align = 'cm', maxw = col_w - 0.15, focus_args = { button = 'start', orientation = 'bm' }, func = 'set_button_pip' }, nodes = {
+              { n = G.UIT.T, config = { text = localize('b_options'), scale = 0.95 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+            }},
+          }},
+        },
+      }
+
+      local round_block = {
+        n = G.UIT.R,
+        config = { align = 'cm', id = 'row_round' },
+        nodes = {
+          { n = G.UIT.C, config = { align = 'cm' }, nodes = {
+            { n = G.UIT.R, config = { align = 'cm' }, nodes = {
+              { n = G.UIT.C, config = { id = 'hud_hands', align = 'cm', padding = 0.05, minw = col_w, colour = temp_col, emboss = 0.05, r = 0.1 }, nodes = {
+                { n = G.UIT.R, config = { align = 'cm', minh = 0.3, maxw = col_w - 0.15 }, nodes = {
+                  { n = G.UIT.T, config = { text = localize('k_hud_hands'), scale = 0.85 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                }},
+                { n = G.UIT.R, config = { align = 'cm', r = 0.1, minw = col_w - 0.25, colour = temp_col2 }, nodes = {
+                  { n = G.UIT.O, config = { object = DynaText({ string = { { ref_table = G.GAME.current_round, ref_value = 'hands_left' } }, font = G.LANGUAGES['en-us'].font, colours = { G.C.BLUE }, shadow = true, rotate = true, scale = 1.9 * scale }), id = 'hand_UI_count' } },
+                }},
+              }},
+              { n = G.UIT.C, config = { minw = spacing }, nodes = {} },
+              { n = G.UIT.C, config = { align = 'cm', padding = 0.05, minw = col_w, colour = temp_col, emboss = 0.05, r = 0.1 }, nodes = {
+                { n = G.UIT.R, config = { align = 'cm', minh = 0.3, maxw = col_w - 0.15 }, nodes = {
+                  { n = G.UIT.T, config = { text = localize('k_hud_discards'), scale = 0.85 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                }},
+                { n = G.UIT.R, config = { align = 'cm', r = 0.1, minw = col_w - 0.25, colour = temp_col2 }, nodes = {
+                  { n = G.UIT.O, config = { object = DynaText({ string = { { ref_table = G.GAME.current_round, ref_value = 'discards_left' } }, font = G.LANGUAGES['en-us'].font, colours = { G.C.RED }, shadow = true, rotate = true, scale = 1.9 * scale }), id = 'discard_UI_count' } },
+                }},
+              }},
+            }},
+            { n = G.UIT.R, config = { minh = spacing }, nodes = {} },
+            { n = G.UIT.R, config = { align = 'cm' }, nodes = {
+              { n = G.UIT.C, config = { align = 'cm', padding = 0.05, minw = full_w, minh = 0.82, colour = temp_col, emboss = 0.05, r = 0.1 }, nodes = {
+                { n = G.UIT.C, config = { align = 'cm', r = 0.1, minw = full_w - 0.25, minh = 0.72, colour = temp_col2 }, nodes = {
+                  { n = G.UIT.O, config = { object = DynaText({ string = { { ref_table = G.GAME, ref_value = 'dollars', prefix = localize('$') } }, maxw = 2.0, colours = { G.C.MONEY }, font = G.LANGUAGES['en-us'].font, shadow = true, spacing = 2, bump = true, scale = 2.0 * scale }), id = 'dollar_text_UI' } },
+                }},
+              }},
+            }},
+            { n = G.UIT.R, config = { minh = spacing }, nodes = {} },
+            { n = G.UIT.R, config = { align = 'cm' }, nodes = {
+              { n = G.UIT.C, config = { id = 'hud_ante', align = 'cm', padding = 0.05, minw = col_w, minh = 0.85, colour = temp_col, emboss = 0.05, r = 0.1 }, nodes = {
+                { n = G.UIT.R, config = { align = 'cm', minh = 0.3, maxw = col_w - 0.15 }, nodes = {
+                  { n = G.UIT.T, config = { text = localize('k_ante'), scale = 0.85 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                }},
+                { n = G.UIT.R, config = { align = 'cm', r = 0.1, minw = col_w - 0.25, colour = temp_col2 }, nodes = {
+                  { n = G.UIT.O, config = { object = DynaText({ string = { { ref_table = G.GAME.round_resets, ref_value = 'ante' } }, colours = { G.C.IMPORTANT }, shadow = true, font = G.LANGUAGES['en-us'].font, scale = 1.9 * scale }), id = 'ante_UI_count' } },
+                  { n = G.UIT.T, config = { text = ' ', scale = 0.3 * scale } },
+                  { n = G.UIT.T, config = { text = '/ ', scale = 0.7 * scale, colour = G.C.WHITE, shadow = true } },
+                  { n = G.UIT.T, config = { ref_table = G.GAME, ref_value = 'win_ante', scale = scale, colour = G.C.WHITE, shadow = true } },
+                }},
+              }},
+              { n = G.UIT.C, config = { minw = spacing }, nodes = {} },
+              { n = G.UIT.C, config = { align = 'cm', padding = 0.05, minw = col_w, minh = 0.85, colour = temp_col, emboss = 0.05, r = 0.1 }, nodes = {
+                { n = G.UIT.R, config = { align = 'cm', maxw = col_w - 0.15 }, nodes = {
+                  { n = G.UIT.T, config = { text = localize('k_round'), minh = 0.3, scale = 0.85 * scale, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+                }},
+                { n = G.UIT.R, config = { align = 'cm', r = 0.1, minw = col_w - 0.25, colour = temp_col2, id = 'row_round_text' }, nodes = {
+                  { n = G.UIT.O, config = { object = DynaText({ string = { { ref_table = G.GAME, ref_value = 'round' } }, colours = { G.C.IMPORTANT }, shadow = true, scale = 1.9 * scale }), id = 'round_UI_count' } },
+                }},
+              }},
+            }},
+          }},
+        },
+      }
+
+      return {
+        n = G.UIT.ROOT,
+        config = { align = 'cm', padding = 0.03, colour = G.C.UI.TRANSPARENT_DARK },
+        nodes = {
+          { n = G.UIT.R, config = { align = 'cm', padding = 0.05, colour = G.C.DYN_UI.MAIN, r = 0.1 }, nodes = {
+            { n = G.UIT.R, config = { align = 'cm', colour = temp_col2, r = 0.1, minh = 30, padding = 0.08 }, nodes = {
+              { n = G.UIT.R, config = { align = 'cm', minh = 0.15 }, nodes = {} },
+              { n = G.UIT.R, config = { align = 'cm', id = 'row_blind', minw = 1, minh = 3.45 }, nodes = {} },
+              dollars_chips_block,
+              hand_block,
+              buttons_row,
+              round_block,
+            }},
+          }},
+        },
+      }
+    end
+  end
+
+  -- Flush queued same-frame tap press before release executes
+  if Controller and type(Controller.L_cursor_release) == 'function' then
+    local raw_L_release = Controller.L_cursor_release
+    function Controller:L_cursor_release(x, y)
+      if self.L_cursor_queue and G and G.TILESCALE and G.TILESIZE then
+        local q = self.L_cursor_queue
+        self.L_cursor_queue = nil
+        local denom = G.TILESCALE * G.TILESIZE
+        if denom > 0 and G.CURSOR and G.CURSOR.T then
+          G.CURSOR.T.x = q.x / denom
+          G.CURSOR.T.y = q.y / denom
+        end
+        safe_call(self, 'get_cursor_collision', G.CURSOR and G.CURSOR.T)
+        safe_call(self, 'update_focus')
+        safe_call(self, 'set_cursor_hover')
+        if type(self.L_cursor_press) == 'function' then
+          pcall(self.L_cursor_press, self, q.x, q.y)
+        end
+      end
+      return raw_L_release(self, x, y)
+    end
+  end
+
+  local function rebuild_hud_if_needed(mobile_mode)
+    if not G or G.STAGE ~= G.STAGES.RUN then return end
+
+    if G.buttons and G.__mob_buttons_mobile ~= mobile_mode
+       and type(create_UIBox_buttons) == 'function' and UIBox and G.hand
+       and type(G.buttons.get_UIE_by_ID) == 'function' then
+      local was_visible = G.buttons.states and G.buttons.states.visible
+      safe_call(G.buttons, 'remove')
+      G.buttons = UIBox{
+        definition = create_UIBox_buttons(),
+        config = { align = 'bm', offset = { x = 0, y = mobile_mode and 0.44 or 0.3 }, major = G.hand, bond = 'Weak' },
+      }
+      if G.buttons and G.buttons.states and was_visible ~= nil then
+        G.buttons.states.visible = was_visible
+      end
+    end
+
+    if not G.HUD or G.__mob_hud_mobile == mobile_mode then return end
+    if type(create_UIBox_HUD) ~= 'function' or not UIBox or type(G.HUD.get_UIE_by_ID) ~= 'function' then return end
+
+    local old_blind_offset_y = (G.HUD_blind and G.HUD_blind.alignment and G.HUD_blind.alignment.offset and G.HUD_blind.alignment.offset.y) or -10
+    safe_call(G.HUD, 'remove')
+    G.HUD = UIBox{
+      definition = create_UIBox_HUD(),
+      config = { align = 'cli', offset = { x = -0.7, y = 0 }, major = G.ROOM_ATTACH },
+    }
+    if not G.HUD or type(G.HUD.get_UIE_by_ID) ~= 'function' then return end
+
+    local row_blind = G.HUD:get_UIE_by_ID('row_blind')
+    if G.HUD_blind and row_blind then
+      if type(G.HUD_blind.set_role) == 'function' then
+        pcall(G.HUD_blind.set_role, G.HUD_blind, { major = row_blind })
+      elseif G.HUD_blind.role then
+        G.HUD_blind.role.major = row_blind
+      end
+      if G.HUD_blind.alignment then
+        G.HUD_blind.alignment.offset = G.HUD_blind.alignment.offset or { x = 0, y = old_blind_offset_y }
+        G.HUD_blind.alignment.offset.y = old_blind_offset_y
+        G.HUD_blind.alignment.prev_type = nil
+      end
+      safe_call(G.HUD_blind, 'align_to_major')
+      safe_call(G.HUD_blind, 'recalculate')
+    end
+
+    G.hand_text_area = {
+      chips = G.HUD:get_UIE_by_ID('hand_chips'),
+      mult = G.HUD:get_UIE_by_ID('hand_mult'),
+      ante = G.HUD:get_UIE_by_ID('ante_UI_count'),
+      round = G.HUD:get_UIE_by_ID('round_UI_count'),
+      chip_total = G.HUD:get_UIE_by_ID('hand_chip_total'),
+      handname = G.HUD:get_UIE_by_ID('hand_name'),
+      hand_level = G.HUD:get_UIE_by_ID('hand_level'),
+      game_chips = G.HUD:get_UIE_by_ID('chip_UI_count'),
+      blind_chips = G.HUD_blind and G.HUD_blind:get_UIE_by_ID('HUD_blind_count') or nil,
+      blind_spacer = G.HUD:get_UIE_by_ID('blind_spacer'),
+    }
+
+    if G.deck and G.deck.children and G.deck.children.view_deck then
+      safe_call(G.deck.children.view_deck, 'remove')
+      G.deck.children.view_deck = nil
+    end
+  end
+
+  function ATB_APPLY_MOBILE_LAYOUT()
+    if not G or not G.window_prev or not G.TILESIZE or not G.TILESCALE then return end
+    local w = G.__mob_win_w or love.graphics.getWidth()
+    local h = G.__mob_win_h or love.graphics.getHeight()
+    if not w or not h or w <= 0 or h <= 0 then return end
+
+    local unit_px = G.TILESIZE * G.TILESCALE
+    if unit_px <= 0 then return end
+
+    local safe_left_px, safe_right_px = get_safe_insets()
+    local hud_safe_shift = math.max(0, (safe_left_px or 0) / unit_px)
+    local right_safe_shift = math.max(0, (safe_right_px or 0) / unit_px)
+    local vis_w = w / unit_px
+    local mobile_mode = is_mobile_mode()
+    local wide_mobile = mobile_mode and vis_w > 22.8
+
+    sync_mobile_ergonomics(mobile_mode)
+    rebuild_hud_if_needed(mobile_mode)
+
+    local prev_dims = {}
+    for _, area in ipairs({ G.hand, G.jokers, G.consumeables, G.deck }) do
+      if area and area.T then
+        prev_dims[area] = { w = area.T.w, h = area.T.h }
+      end
+    end
+
+    if wide_mobile then
+      local extra_w = math.max(0, math.min(vis_w - 22.1, 5.5))
+      local left_shift = extra_w * 0.39
+      local right_shift = extra_w * 0.40
+
+      G.DRAW_HASH_BUFF = math.max(2, math.ceil(math.max(left_shift, right_shift)) + 3)
+
+      if G.STAGE == G.STAGES.RUN then
+        if G.HUD and G.HUD.alignment and G.HUD.alignment.offset then
+          G.HUD.alignment.offset.x = -0.7 - left_shift + hud_safe_shift
+          safe_call(G.HUD, 'align_to_major')
+          safe_call(G.HUD, 'recalculate')
+          safe_call(G.HUD_blind, 'align_to_major')
+        end
+
+        local play_left = 4.86 - left_shift + hud_safe_shift
+        if G.deck and G.deck.T then
+          G.deck.T.h = 1.12 * G.CARD_H
+          G.deck.T.x = G.TILE_W + right_shift - G.deck.T.w - 0.35 - right_safe_shift
+          G.deck.T.y = G.TILE_H - G.deck.T.h - 0.30
+        end
+
+        if G.hand and G.hand.T then
+          local deck_x = (G.deck and G.deck.T and G.deck.T.x) or (G.TILE_W + right_shift - 2.6 - right_safe_shift)
+          local hand_right = deck_x - 0.45
+          local base_hand_w = 6 * G.CARD_W
+          G.hand.T.w = math.min(base_hand_w + extra_w * 0.70, math.max(base_hand_w, hand_right - play_left))
+          G.hand.T.x = play_left + (hand_right - play_left - G.hand.T.w) * 0.5
+          G.hand.T.y = G.TILE_H - G.hand.T.h - 1.84
+        end
+
+        if G.play and G.play.T and G.hand and G.hand.T then
+          G.play.T.w = 5.3 * G.CARD_W + extra_w * 0.23
+          G.play.T.x = G.hand.T.x + (G.hand.T.w - G.play.T.w) * 0.5
+          G.play.T.y = G.hand.T.y - 3.55
+        end
+
+        if G.jokers and G.jokers.T then
+          local top_right = G.TILE_W + right_shift - 0.9 - right_safe_shift
+          local top_avail = math.max(14.95, top_right - play_left)
+          G.jokers.T.w = math.min(4.9 * G.CARD_W + extra_w * 0.48, top_avail * 0.66)
+          G.jokers.T.x = play_left - 0.05
+          G.jokers.T.y = 0
+
+          if G.consumeables and G.consumeables.T then
+            local base_cons_w = 2.3 * G.CARD_W
+            G.consumeables.T.w = math.min(base_cons_w + extra_w * 0.23, math.max(base_cons_w, top_avail - G.jokers.T.w - 0.25))
+            G.consumeables.T.x = G.jokers.T.x + G.jokers.T.w + 0.25
+            G.consumeables.T.y = 0
+          end
+
+          if G.discard and G.discard.T then
+            G.discard.T.x = G.jokers.T.x + G.jokers.T.w / 2 + 0.3 + 15
+            G.discard.T.y = 4.2
+          end
+        end
+
+        if G.buttons and G.buttons.alignment and G.buttons.alignment.offset then
+          G.buttons.alignment.type = 'bm'
+          G.buttons.alignment.offset.x = 0
+          G.buttons.alignment.offset.y = 0.68
+          G.buttons.alignment.prev_type = nil
+        end
+        for _, area in ipairs({ G.hand, G.play, G.jokers, G.consumeables, G.deck, G.discard }) do
+          safe_call(area, 'hard_set_VT')
+          safe_call(area, 'align_cards')
+        end
+        for _, box in ipairs({ G.buttons, G.shop, G.blind_select, G.booster_pack }) do
+          safe_call(box, 'align_to_major')
+          safe_call(box, 'recalculate')
+        end
+      end
+    else
+      G.DRAW_HASH_BUFF = 2
+      local ratio = w / math.max(1, h)
+      local is_square_or_portrait = ratio <= 1.25
+      -- Square/foldable inner screens typically place cameras on the top edge, not left bezel
+      local eff_hud_shift = is_square_or_portrait and 0 or hud_safe_shift
+      local eff_right_shift = is_square_or_portrait and 0 or right_safe_shift
+
+      if G.STAGE == G.STAGES.RUN then
+        if G.HUD and G.HUD.alignment and G.HUD.alignment.offset then
+          G.HUD.alignment.offset.x = -0.7 + eff_hud_shift
+          safe_call(G.HUD, 'align_to_major')
+          safe_call(G.HUD, 'recalculate')
+          safe_call(G.HUD_blind, 'align_to_major')
+        end
+
+        local play_left = 4.86 + eff_hud_shift
+        if G.deck and G.deck.T then
+          if mobile_mode then
+            G.deck.T.h = 1.12 * G.CARD_H
+            G.deck.T.x = G.TILE_W - G.deck.T.w - 0.5 - eff_right_shift
+            G.deck.T.y = G.TILE_H - G.deck.T.h - 0.30
+          else
+            G.deck.T.h = 0.95 * G.CARD_H
+            G.deck.T.x = G.TILE_W - G.deck.T.w - 0.5
+            G.deck.T.y = G.TILE_H - G.deck.T.h
+          end
+        end
+
+        if G.hand and G.hand.T then
+          local deck_x = (G.deck and G.deck.T and G.deck.T.x) or (G.TILE_W - 2.6 - eff_right_shift)
+          local avail_w = math.max(4.5 * G.CARD_W, deck_x - 0.35 - play_left)
+          G.hand.T.w = math.min(6 * G.CARD_W, avail_w)
+          G.hand.T.x = play_left + math.max(0, (avail_w - G.hand.T.w) * 0.5)
+          G.hand.T.y = G.TILE_H - G.hand.T.h - (mobile_mode and 1.84 or 0)
+        end
+        if G.play and G.play.T and G.hand and G.hand.T then
+          G.play.T.w = math.min(5.3 * G.CARD_W, G.hand.T.w)
+          G.play.T.x = G.hand.T.x + (G.hand.T.w - G.play.T.w) / 2
+          G.play.T.y = G.hand.T.y - 3.6
+        end
+        if G.jokers and G.jokers.T and G.hand and G.hand.T then
+          local top_right = G.TILE_W - 0.5 - eff_right_shift
+          local top_avail = math.max(10, top_right - play_left)
+          G.jokers.T.w = math.min(4.9 * G.CARD_W, top_avail * 0.66)
+          G.jokers.T.x = play_left
+          G.jokers.T.y = 0
+        end
+        if G.consumeables and G.consumeables.T and G.jokers and G.jokers.T then
+          local top_right = G.TILE_W - 0.5 - eff_right_shift
+          G.consumeables.T.w = math.min(2.3 * G.CARD_W, math.max(2.0 * G.CARD_W, top_right - (G.jokers.T.x + G.jokers.T.w) - 0.2))
+          G.consumeables.T.x = G.jokers.T.x + G.jokers.T.w + 0.2
+          G.consumeables.T.y = 0
+        end
+        if G.discard and G.discard.T and G.jokers and G.jokers.T then
+          G.discard.T.x = G.jokers.T.x + G.jokers.T.w / 2 + 0.3 + 15
+          G.discard.T.y = 4.2
+        end
+        if G.buttons and G.buttons.alignment and G.buttons.alignment.offset then
+          G.buttons.alignment.type = 'bm'
+          G.buttons.alignment.offset.x = 0
+          G.buttons.alignment.offset.y = mobile_mode and 0.68 or 0.3
+          G.buttons.alignment.prev_type = nil
+        end
+        for _, area in ipairs({ G.hand, G.play, G.jokers, G.consumeables, G.deck, G.discard }) do
+          safe_call(area, 'hard_set_VT')
+          safe_call(area, 'align_cards')
+        end
+        for _, box in ipairs({ G.buttons, G.shop, G.blind_select, G.booster_pack }) do
+          safe_call(box, 'align_to_major')
+          safe_call(box, 'recalculate')
+        end
+      end
+    end
+
+    for area, prev in pairs(prev_dims) do
+      if area.T and (math.abs(area.T.w - prev.w) > 1e-4 or math.abs(area.T.h - prev.h) > 1e-4) then
+        reset_area_uibox(area)
+      end
+    end
+
+    if mobile_mode and G.deck and G.deck.children and G.deck.children.view_deck then
+      safe_call(G.deck.children.view_deck, 'remove')
+      G.deck.children.view_deck = nil
+    end
+
+    sync_cards_scale(mobile_mode and MOBILE_CARD_VISUAL_SCALE or DESKTOP_CARD_VISUAL_SCALE)
+  end
+
+  -- Resize handler: adaptive render canvas + 1/3-res background canvas + foldable square screen support
+  function love.resize(w, h)
+    if not w or not h or w <= 0 or h <= 0 then return end
+    if not G or not G.window_prev then return end
+
+    G.__mob_win_w = w
+    G.__mob_win_h = h
+
+    local ratio = w / h
+    local mobile_wide = is_mobile_mode() and ratio > 1.80
+    local mobile_narrow = (ratio < G.window_prev.orig_ratio) and (is_mobile_mode() or w <= 900)
+
+    if ratio < G.window_prev.orig_ratio then
+      local fit_factor = mobile_narrow and (22.0 / 21.15) or 1
+      G.TILESCALE = G.window_prev.orig_scale * fit_factor * w / G.window_prev.w
+    else
+      local fit_factor = mobile_wide and (12.9 / 12.55) or 1
+      G.TILESCALE = G.window_prev.orig_scale * fit_factor * h / G.window_prev.h
+    end
+
+    if G.ROOM then
+      G.ROOM.T.w = G.TILE_W
+      G.ROOM.T.h = G.TILE_H
+      if G.ROOM_ATTACH then
+        G.ROOM_ATTACH.T.w = G.TILE_W
+        G.ROOM_ATTACH.T.h = G.TILE_H
+      end
+      if ratio < G.window_prev.orig_ratio then
+        G.ROOM.T.x = mobile_narrow and 0.78 or G.ROOM_PADDING_W
+        G.ROOM.T.y = (h / (G.TILESIZE * G.TILESCALE) - (G.ROOM.T.h + G.ROOM_PADDING_H)) / 2 + G.ROOM_PADDING_H / 2
+      else
+        G.ROOM.T.y = mobile_wide and 0.525 or G.ROOM_PADDING_H
+        G.ROOM.T.x = (w / (G.TILESIZE * G.TILESCALE) - (G.ROOM.T.w + G.ROOM_PADDING_W)) / 2 + G.ROOM_PADDING_W / 2
+      end
+      G.ROOM_ORIG = { x = G.ROOM.T.x, y = G.ROOM.T.y, r = G.ROOM.T.r }
+      safe_call(G.buttons, 'recalculate')
+      safe_call(G.HUD, 'recalculate')
+      safe_call(G.OVERLAY_MENU, 'recalculate')
+      safe_call(G.SPLASH_LOGO, 'recalculate')
+    end
+
+    G.WINDOWTRANS = {
+      x = 0, y = 0,
+      w = G.TILE_W + 2 * G.ROOM_PADDING_W,
+      h = G.TILE_H + 2 * G.ROOM_PADDING_H,
+      real_window_w = w,
+      real_window_h = h,
+    }
+
+    -- Adaptive internal render resolution cap for 3x DPR phones
+    local cap = get_render_cap()
+    local short_edge = math.min(w, h)
+    local cscale = 1
+    if cap and cap > 0 and short_edge > cap then
+      cscale = cap / short_edge
+    end
+    G.CANV_SCALE = cscale
+    G.__mob_canvas_scale = cscale
+    M.stats.canvas_scale = cscale
+
+    local cw = math.max(1, math.floor(w * cscale + 0.5))
+    local ch = math.max(1, math.floor(h * cscale + 0.5))
+    if G.CANVAS and type(G.CANVAS.release) == 'function' then
+      pcall(G.CANVAS.release, G.CANVAS)
+    end
+    G.CANVAS = love.graphics.newCanvas(cw, ch, { type = '2d', readable = true })
+    G.CANVAS:setFilter('linear', 'linear')
+    G.AA_CANVAS = nil
+
+    -- Low-res offscreen background shader canvas (~1/3 scale, max 720px long edge -> ~9x fewer GPU trig ops)
+    local long_edge = math.max(w, h)
+    local bg_scale = math.min(1 / 3, 720 / math.max(1, long_edge))
+    if bg_scale < 0.2 then bg_scale = 0.2 end
+    local bw = math.max(160, math.floor(w * bg_scale + 0.5))
+    local bh = math.max(120, math.floor(h * bg_scale + 0.5))
+    M.stats.bg_scale = bg_scale
+    if G.__mob_bg_canvas and type(G.__mob_bg_canvas.release) == 'function' then
+      pcall(G.__mob_bg_canvas.release, G.__mob_bg_canvas)
+    end
+    G.__mob_bg_canvas = love.graphics.newCanvas(bw, bh, { type = '2d', readable = true })
+    G.__mob_bg_canvas:setFilter('linear', 'linear')
+
+    ATB_APPLY_MOBILE_LAYOUT()
+    sync_cards_scale(is_mobile_mode() and MOBILE_CARD_VISUAL_SCALE or DESKTOP_CARD_VISUAL_SCALE)
+  end
+
+  if type(set_screen_positions) == 'function' then
+    local raw_set_screen_positions = set_screen_positions
+    set_screen_positions = function(...)
+      local ret = raw_set_screen_positions(...)
+      ATB_APPLY_MOBILE_LAYOUT()
+      return ret
+    end
+  end
+
+  if Game and type(Game.start_run) == 'function' then
+    local raw_start_run = Game.start_run
+    function Game:start_run(...)
+      local ret = raw_start_run(self, ...)
+      ATB_APPLY_MOBILE_LAYOUT()
+      return ret
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- 6. Native LuaJIT Hot-Path Optimizations (zero bridge overhead)
+-- ---------------------------------------------------------------------------
+do
+  local abs, sqrt, sin = math.abs, math.sqrt, math.sin
+  local str_find = string.find
+  local last_move_frame = -1
+  local paused_cache = false
+  local room_width_cache = nil
+
+  function Moveable:hard_set_T(X, Y, W, H)
+    local T, VT, vel = self.T, self.VT, self.velocity
+    T.x, T.y, T.w, T.h = X, Y, W, H
+    vel.x, vel.y, vel.r, vel.scale = 0, 0, 0, 0
+    VT.x, VT.y, VT.w, VT.h = X, Y, W, H
+    VT.r, VT.scale = T.r, T.scale
+    local room = G.ROOM
+    if room then
+      local rt = room.T
+      self.shadow_parrallax.x = (X + W * 0.5 - rt.w * 0.5) / (rt.w * 0.5) * 1.5
+    end
+  end
+
+  function Moveable:hard_set_VT()
+    local T, VT = self.T, self.VT
+    VT.x, VT.y, VT.w, VT.h = T.x, T.y, T.w, T.h
+  end
+
+  function Moveable:align_to_major()
+    local al = self.alignment
+    local at = al.type
+    local pt = al.prev_type
+    local po, of = al.prev_offset, al.offset
+    local changed_type = at ~= pt
+    if changed_type then
+      al.type_list = {
+        a = at == 'a',
+        m = str_find(at, 'm'),
+        c = str_find(at, 'c'),
+        b = str_find(at, 'b'),
+        t = str_find(at, 't'),
+        l = str_find(at, 'l'),
+        r = str_find(at, 'r'),
+        i = str_find(at, 'i'),
+      }
+      al.prev_type = at
+    end
+    if not changed_type and po.x == of.x and po.y == of.y then return end
+
+    self.NEW_ALIGNMENT = true
+    local tl = al.type_list
+    local role = self.role
+    local major = role.major
+    if tl.a or not major then return end
+
+    local ro = role.offset
+    local mid = self.Mid or self
+    local T = self.T
+    local mT = major.T
+    local mt = mid.T
+    if tl.m then ro.x = 0.5 * mT.w - mt.w * 0.5 + of.x - mt.x + T.x end
+    if tl.c then ro.y = 0.5 * mT.h - mt.h * 0.5 + of.y - mt.y + T.y end
+    if tl.b then
+      if tl.i then ro.y = of.y + mT.h - T.h else ro.y = of.y + mT.h end
+    end
+    if tl.r then
+      if tl.i then ro.x = of.x + mT.w - T.w else ro.x = of.x + mT.w end
+    end
+    if tl.t then
+      if tl.i then ro.y = of.y else ro.y = of.y - T.h end
+    end
+    if tl.l then
+      if tl.i then ro.x = of.x else ro.x = of.x - T.w end
+    end
+    ro.x = ro.x or 0
+    ro.y = ro.y or 0
+    T.x = mT.x + ro.x
+    T.y = mT.y + ro.y
+    po = po or {}
+    al.prev_offset = po
+    po.x, po.y = of.x, of.y
+  end
+
+  function Moveable:move(dt)
+    local FRAME = self.FRAME
+    local frame_move = G.FRAMES.MOVE
+    if FRAME.MOVE >= frame_move then return end
+    if frame_move ~= last_move_frame then
+      last_move_frame = frame_move
+      local settings = G.SETTINGS
+      paused_cache = settings and settings.paused or false
+      local room = G.ROOM
+      room_width_cache = room and room.T.w or nil
+    end
+    FRAME.OLD_MAJOR = FRAME.MAJOR
+    FRAME.MAJOR = nil
+    FRAME.MOVE = frame_move
+    if paused_cache and not self.created_on_pause then return end
+
+    local al = self.alignment
+    local po, of = al.prev_offset, al.offset
+    if (al.type ~= al.prev_type) or (po.x ~= of.x) or (po.y ~= of.y) then
+      self:align_to_major()
+    end
+    self.CALCING = nil
+
+    local role = self.role
+    local rt = role.role_type
+    if rt == 'Glued' then
+      local major = role.major
+      if major then
+        local T = major.T
+        local VT, mVT = self.VT, major.VT
+        self.T = T
+        local mw = mVT.w
+        VT.x = mVT.x + (0.5 * (1 - mw / T.w) * T.w)
+        VT.y, VT.w, VT.h, VT.r, VT.scale = mVT.y, mw, mVT.h, mVT.r, mVT.scale
+        self.pinch = major.pinch
+        self.shadow_parrallax = major.shadow_parrallax
+      end
+    elseif rt == 'Minor' then
+      local major = role.major
+      if major then
+        if major.FRAME.MOVE < frame_move then major:move(dt) end
+        local stat = major.STATIONARY
+        self.STATIONARY = stat
+        if stat and not self.NEW_ALIGNMENT and not self.juice
+           and not self.config.refresh_movement
+           and role.xy_bond ~= 'Weak' and role.r_bond ~= 'Weak' then
+          if not (al and al.lr_clamp) then
+            self.NEW_ALIGNMENT = false
+            return
+          end
+        else
+          self.CALCING = true
+          self:move_with_major(dt)
+        end
+      end
+    elseif rt == 'Major' then
+      self.STATIONARY = true
+      local T, VT, vel = self.T, self.VT, self.velocity
+      local pinch = self.pinch
+      local zoom_idle = true
+      if self.zoom then
+        local st = self.states
+        if st.drag.is or st.hover.is then zoom_idle = false end
+      end
+      if zoom_idle and not self.juice and not pinch.x and not pinch.y
+         and not (al and al.lr_clamp)
+         and T.x == VT.x and T.y == VT.y and T.w == VT.w and T.h == VT.h
+         and T.r == VT.r and T.scale == VT.scale
+         and vel.x == 0 and vel.y == 0 and vel.r == 0 and abs(vel.scale) <= 0.001 then
+        local rw = room_width_cache
+        if rw and (self.__mob_px ~= T.x or self.__mob_pw ~= T.w or self.__mob_rw ~= rw) then
+          local half = rw * 0.5
+          self.shadow_parrallax.x = (T.x + T.w * 0.5 - half) / half * 1.5
+          self.__mob_px, self.__mob_pw, self.__mob_rw = T.x, T.w, rw
+        end
+        self.NEW_ALIGNMENT = false
+        return
+      end
+
+      local juice = self.juice
+      if juice and not juice.handled_elsewhere then
+        local now = G.TIMERS.REAL
+        local jend = juice.end_time
+        if jend < now then
+          self.juice = nil; juice = nil
+        else
+          local jstart = juice.start_time
+          local ratio = (jend - now) / (jend - jstart)
+          local r2 = ratio * ratio
+          local r3 = r2 * ratio
+          if r2 < 0 then r2 = 0 end
+          if r3 < 0 then r3 = 0 end
+          juice.scale = juice.scale_amt * sin(50.8 * (now - jstart)) * r3
+          juice.r = juice.r_amt * sin(40.8 * (now - jstart)) * r2
+        end
+      end
+
+      local tx, ty = T.x, T.y
+      local vx, vy = VT.x, VT.y
+      local dvx, dvy = vel.x, vel.y
+      if (tx ~= vx or abs(dvx) > 0.01) or (ty ~= vy or abs(dvy) > 0.01) then
+        local ex = G.exp_times
+        local exy = ex.xy
+        dvx = exy * dvx + (1 - exy) * (tx - vx) * 35 * dt
+        dvy = exy * dvy + (1 - exy) * (ty - vy) * 35 * dt
+        local sp2 = dvx * dvx + dvy * dvy
+        local mv = ex.max_vel
+        if sp2 > mv * mv then
+          local av = sqrt(sp2)
+          dvx = mv * dvx / av
+          dvy = mv * dvy / av
+        end
+        self.STATIONARY = false
+        vx = vx + dvx; vy = vy + dvy
+        if abs(vx - tx) < 0.01 and abs(dvx) < 0.01 then vx = tx; dvx = 0 end
+        if abs(vy - ty) < 0.01 and abs(dvy) < 0.01 then vy = ty; dvy = 0 end
+        VT.x, VT.y = vx, vy
+        vel.x, vel.y = dvx, dvy
+      end
+
+      local des_r = T.r + 0.015 * vel.x / dt + (juice and juice.r * 2 or 0)
+      if des_r ~= VT.r or abs(vel.r) > 0.001 then
+        self.STATIONARY = false
+        local exr = G.exp_times.r
+        vel.r = exr * vel.r + (1 - exr) * (des_r - VT.r)
+        VT.r = VT.r + vel.r
+      end
+      if abs(VT.r - T.r) < 0.001 and abs(vel.r) < 0.001 then VT.r = T.r; vel.r = 0 end
+
+      local extra = 0
+      if self.zoom then
+        local st = self.states
+        if st.drag.is then extra = extra + 0.1 end
+        if st.hover.is then extra = extra + 0.05 end
+      end
+      if juice then extra = extra + (juice.scale or 0) end
+      local des = T.scale + extra
+      if des ~= VT.scale or abs(vel.scale) > 0.001 then
+        self.STATIONARY = false
+        local exs = G.exp_times.scale
+        vel.scale = exs * vel.scale + (1 - exs) * (des - VT.scale)
+        VT.scale = VT.scale + vel.scale
+      end
+
+      local px, py = pinch.x, pinch.y
+      if (T.w ~= VT.w and not px) or (T.h ~= VT.h and not py)
+         or (VT.w > 0 and px) or (VT.h > 0 and py) then
+        self.STATIONARY = false
+        local step = 8 * dt
+        local w = VT.w + step * (px and -1 or 1) * T.w
+        local h = VT.h + step * (py and -1 or 1) * T.h
+        local tw, th = T.w, T.h
+        if w > tw then w = tw end; if w < 0 then w = 0 end
+        if h > th then h = th end; if h < 0 then h = 0 end
+        VT.w, VT.h = w, h
+      end
+
+      local rw = room_width_cache
+      if rw then
+        local half = rw * 0.5
+        self.shadow_parrallax.x = (T.x + T.w * 0.5 - half) / half * 1.5
+        self.__mob_px, self.__mob_pw, self.__mob_rw = T.x, T.w, rw
+      end
+    end
+
+    if al and al.lr_clamp then
+      local T, VT = self.T, self.VT
+      local rw = G.ROOM.T.w
+      if T.x < 0 then T.x = 0 end; if VT.x < 0 then VT.x = 0 end
+      if T.x + T.w > rw then T.x = rw - T.w end
+      if VT.x + VT.w > rw then VT.x = rw - VT.w end
+    end
+    self.NEW_ALIGNMENT = false
+  end
+
+  function Node:draw_boundingrect()
+    self.under_overlay = G.under_overlay
+    if not G.DEBUG then return end
+    local transform = self.VT or self.T
+    love.graphics.push()
+    love.graphics.scale(G.TILESCALE, G.TILESCALE)
+    love.graphics.translate(transform.x * G.TILESIZE + transform.w * G.TILESIZE * 0.5,
+                            transform.y * G.TILESIZE + transform.h * G.TILESIZE * 0.5)
+    love.graphics.rotate(transform.r)
+    love.graphics.translate(-transform.w * G.TILESIZE * 0.5,
+                            -transform.h * G.TILESIZE * 0.5)
+    love.graphics.setLineWidth(1 + (self.states.focus.is and 1 or 0))
+    if self.states.collide.is then love.graphics.setColor(0, 1, 0, 0.3)
+    else love.graphics.setColor(1, 0, 0, 0.3) end
+    love.graphics.rectangle('fill', 0, 0, transform.w * G.TILESIZE, transform.h * G.TILESIZE)
+    love.graphics.pop()
+  end
+
+  function UIElement:update(dt)
+    local cfg = self.config
+    if cfg.button_delay then
+      cfg.button_temp = cfg.button or cfg.button_temp
+      cfg.button = nil
+      cfg.button_delay_progress = (G.TIMERS.REAL - cfg.button_delay_start) / cfg.button_delay
+      if G.TIMERS.REAL >= cfg.button_delay_end then cfg.button_delay = nil end
+    end
+    if cfg.button_temp and not cfg.button_delay then cfg.button = cfg.button_temp end
+    if self.button_clicked then self.button_clicked = nil end
+    local fn = cfg.func
+    if fn then
+      local ft = G.ARGS.FUNC_TRACKER
+      if not ft then ft = {}; G.ARGS.FUNC_TRACKER = ft end
+      ft[fn] = (ft[fn] or 0) + 1
+      G.FUNCS[fn](self)
+    end
+    local uit = self.UIT
+    if uit == G.UIT.T then self:update_text() end
+    if uit == G.UIT.O then self:update_object() end
+    Node.update(self, dt)
+  end
+
+  function UIElement:draw_children(layer)
+    if not self.states.visible then return end
+    local children = self.children
+    for k, v in pairs(children) do
+      local cfg = v.config
+      if not cfg.draw_layer and k ~= 'h_popup' and k ~= 'alert' then
+        local ds, dr = v.draw_self, v.draw
+        if ds and not cfg.draw_after then ds(v) else dr(v) end
+        local dc = v.draw_children
+        if dc then dc(v) end
+        if ds and cfg.draw_after then ds(v) else dr(v) end
+      end
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- 7. Optimized Game:draw() with 1/3-res Background Canvas, Flat CRT & Adaptive Upscale
+-- ---------------------------------------------------------------------------
+do
+  local FLAT_ONE = { 1.0, 1.0 }
+
+  function Game:draw()
+    local draw_t0 = love.timer.getTime()
+    G.FRAMES.DRAW = G.FRAMES.DRAW + 1
+    reset_drawhash()
+    if G.OVERLAY_TUTORIAL and not G.OVERLAY_MENU then G.under_overlay = true end
+
+    local lg = love.graphics
+    local win_w, win_h = lg.getDimensions()
+    local cscale = G.CANV_SCALE or 1
+    local bg_canv = G.__mob_bg_canvas
+
+    -- Pre-render heavy procedural swirl background at ~1/3 resolution (~9x fewer shader ops)
+    local drew_bg_offscreen = false
+    if G.SPLASH_BACK and not G.debug_background_toggle and bg_canv then
+      local bw, bh = bg_canv:getDimensions()
+      lg.setCanvas{ bg_canv }
+      lg.push()
+      lg.origin()
+      lg.setShader()
+      lg.clear(0, 0, 0, 1)
+      lg.scale(bw / math.max(1, win_w), bh / math.max(1, win_h))
+      G.SPLASH_BACK:translate_container()
+      G.SPLASH_BACK:draw()
+      lg.pop()
+      drew_bg_offscreen = true
+    end
+
+    lg.setCanvas{ self.CANVAS }
+    lg.push()
+    lg.origin()
+    lg.setShader()
+    lg.clear(0, 0, 0, 1)
+
+    if drew_bg_offscreen then
+      local cw, ch = self.CANVAS:getDimensions()
+      local bw, bh = bg_canv:getDimensions()
+      lg.setColor(1, 1, 1, 1)
+      lg.draw(bg_canv, 0, 0, 0, cw / bw, ch / bh)
+    elseif G.SPLASH_BACK then
+      lg.push()
+      lg.scale(cscale)
+      if G.debug_background_toggle then
+        lg.clear(0, 1, 0, 1)
+      else
+        G.SPLASH_BACK:translate_container()
+        G.SPLASH_BACK:draw()
+      end
+      lg.pop()
+    end
+
+    lg.scale(cscale)
+
+    if not G.debug_UI_toggle then
+      for k, v in pairs(self.I.NODE) do
+        if not v.parent then
+          lg.push()
+          v:translate_container()
+          v:draw()
+          lg.pop()
+        end
+      end
+
+      for k, v in pairs(self.I.MOVEABLE) do
+        if not v.parent then
+          lg.push()
+          v:translate_container()
+          v:draw()
+          lg.pop()
+        end
+      end
+
+      if G.SPLASH_LOGO then
+        lg.push()
+        G.SPLASH_LOGO:translate_container()
+        G.SPLASH_LOGO:draw()
+        lg.pop()
+      end
+
+      if G.debug_splash_size_toggle then
+        for k, v in pairs(self.I.CARDAREA) do
+          if not v.parent then
+            lg.push()
+            v:translate_container()
+            v:draw()
+            lg.pop()
+          end
+        end
+      else
+        if (not self.OVERLAY_MENU) or (not self.F_HIDE_BG) then
+          for k, v in pairs(self.I.UIBOX) do
+            if not v.attention_text and not v.parent and v ~= self.OVERLAY_MENU and v ~= self.screenwipe
+               and v ~= self.OVERLAY_TUTORIAL and v ~= self.debug_tools and v ~= self.online_leaderboard
+               and v ~= self.achievement_notification then
+              lg.push()
+              v:translate_container()
+              v:draw()
+              lg.pop()
+            end
+          end
+
+          for k, v in pairs(self.I.CARDAREA) do
+            if not v.parent then
+              lg.push()
+              v:translate_container()
+              v:draw()
+              lg.pop()
+            end
+          end
+
+          for k, v in pairs(self.I.CARD) do
+            if (not v.parent and v ~= self.CONTROLLER.dragging.target and v ~= self.CONTROLLER.focused.target) then
+              lg.push()
+              v:translate_container()
+              v:draw()
+              lg.pop()
+            end
+          end
+
+          for k, v in pairs(self.I.UIBOX) do
+            if v.attention_text and v ~= self.debug_tools and v ~= self.online_leaderboard and v ~= self.achievement_notification then
+              lg.push()
+              v:translate_container()
+              v:draw()
+              lg.pop()
+            end
+          end
+
+          if G.SPLASH_FRONT then
+            lg.push()
+            G.SPLASH_FRONT:translate_container()
+            G.SPLASH_FRONT:draw()
+            lg.pop()
+          end
+
+          G.under_overlay = false
+          if self.OVERLAY_TUTORIAL then
+            lg.push()
+            self.OVERLAY_TUTORIAL:translate_container()
+            self.OVERLAY_TUTORIAL:draw()
+            lg.pop()
+            if self.OVERLAY_TUTORIAL.highlights then
+              for k, v in ipairs(self.OVERLAY_TUTORIAL.highlights) do
+                lg.push()
+                v:translate_container()
+                v:draw()
+                if v.draw_children then v:draw_self(); v:draw_children() end
+                lg.pop()
+              end
+            end
+          end
+        end
+
+        if (self.OVERLAY_MENU) or (not self.F_HIDE_BG) then
+          if self.OVERLAY_MENU and self.OVERLAY_MENU ~= self.CONTROLLER.dragging.target then
+            lg.push()
+            self.OVERLAY_MENU:translate_container()
+            self.OVERLAY_MENU:draw()
+            lg.pop()
+          end
+        end
+
+        if self.debug_tools and self.debug_tools ~= self.CONTROLLER.dragging.target then
+          lg.push()
+          self.debug_tools:translate_container()
+          self.debug_tools:draw()
+          lg.pop()
+        end
+
+        G.ALERT_ON_SCREEN = nil
+        for k, v in pairs(self.I.ALERT) do
+          lg.push()
+          v:translate_container()
+          v:draw()
+          G.ALERT_ON_SCREEN = true
+          lg.pop()
+        end
+
+        if self.CONTROLLER.dragging.target and self.CONTROLLER.dragging.target ~= self.CONTROLLER.focused.target then
+          lg.push()
+          G.CONTROLLER.dragging.target:translate_container()
+          G.CONTROLLER.dragging.target:draw()
+          lg.pop()
+        end
+
+        if self.CONTROLLER.focused.target and getmetatable(self.CONTROLLER.focused.target) == Card
+           and (self.CONTROLLER.focused.target.area ~= G.hand or self.CONTROLLER.focused.target == self.CONTROLLER.dragging.target) then
+          lg.push()
+          G.CONTROLLER.focused.target:translate_container()
+          G.CONTROLLER.focused.target:draw()
+          lg.pop()
+        end
+
+        for k, v in pairs(self.I.POPUP) do
+          lg.push()
+          v:translate_container()
+          v:draw()
+          lg.pop()
+        end
+
+        if self.achievement_notification then
+          lg.push()
+          self.achievement_notification:translate_container()
+          self.achievement_notification:draw()
+          lg.pop()
+        end
+
+        if self.screenwipe then
+          lg.push()
+          self.screenwipe:translate_container()
+          self.screenwipe:draw()
+          lg.pop()
+        end
+
+        if not IS_MOBILE_ENV then
+          lg.push()
+          self.CURSOR:translate_container()
+          lg.translate(-self.CURSOR.T.w * G.TILESCALE * G.TILESIZE * 0.5, -self.CURSOR.T.h * G.TILESCALE * G.TILESIZE * 0.5)
+          self.CURSOR:draw()
+          lg.pop()
+        end
+      end
+    end
+    lg.pop()
+
+    -- Final screen blit with flattened CRT post-processing & exact upscale
+    lg.setCanvas()
+    lg.push()
+    lg.origin()
+    lg.setColor(G.C.WHITE)
+    local crt = G.SHADERS and G.SHADERS['CRT']
+    if crt and (not G.recording_mode or G.video_control) then
+      G.ARGS.eased_cursor_pos = G.ARGS.eased_cursor_pos or {
+        x = G.CURSOR.T.x, y = G.CURSOR.T.y,
+        sx = G.CONTROLLER.cursor_position.x, sy = G.CONTROLLER.cursor_position.y,
+      }
+      G.screenwipe_amt = G.screenwipe_amt and (0.95 * G.screenwipe_amt + 0.05 * ((self.screenwipe and 0.4 or self.screenglitch and 0.4) or 0)) or 1
+      local crt_eff = G.SETTINGS.GRAPHICS.crt * 0.3
+      crt:send('distortion_fac', FLAT_ONE)
+      crt:send('scale_fac', FLAT_ONE)
+      crt:send('feather_fac', 0.0001)
+      crt:send('bloom_fac', G.SETTINGS.GRAPHICS.bloom - 1)
+      crt:send('time', 400 + G.TIMERS.REAL)
+      crt:send('noise_fac', 0.001 * crt_eff / 100)
+      crt:send('crt_intensity', 0.16 * crt_eff / 100)
+      crt:send('glitch_intensity', 0)
+      crt:send('scanlines', self.CANVAS:getPixelHeight() * 0.75 / cscale)
+      crt:send('mouse_screen_pos', G.video_control and { win_w / 2, win_h / 2 } or { G.ARGS.eased_cursor_pos.sx, G.ARGS.eased_cursor_pos.sy })
+      crt:send('screen_scale', G.TILESCALE * G.TILESIZE)
+      crt:send('hovering', 1)
+      lg.setShader(crt)
+    end
+
+    local cw, ch = self.CANVAS:getDimensions()
+    lg.draw(self.CANVAS, 0, 0, 0, win_w / math.max(1, cw), win_h / math.max(1, ch))
+    lg.pop()
+    lg.setShader()
+
+    draw_native_overlays()
+
+    local draw_ms = (love.timer.getTime() - draw_t0) * 1000
+    M.stats.draw_ms = M.stats.draw_ms + (draw_ms - M.stats.draw_ms) * 0.08
+    if lg.getStats then
+      M.stats.gfx_stats = lg.getStats()
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- 8. Native Touch Gestures: Same-Frame Tap Fix, Two-Finger Deselect, Long-Press, 3-Finger Perf HUD
+-- ---------------------------------------------------------------------------
+do
+  local active_touches = {}
+  local two_finger = { active = false, triggered = false, first_time = 0 }
+  local long_press = { active = false, triggered = false, start_x = 0, start_y = 0, start_time = 0 }
+
+  local function count_table(t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+  end
+
+  local raw_touchpressed = love.touchpressed
+  function love.touchpressed(id, x, y, dx, dy, pressure)
+    local now = (love.timer and love.timer.getTime()) or 0
+    active_touches[id] = { x = x, y = y, sx = x, sy = y, t = now }
+    local cnt = count_table(active_touches)
+    if cnt == 2 then
+      two_finger.active = true
+      two_finger.triggered = false
+      two_finger.first_time = now
+      for _, info in pairs(active_touches) do
+        if info.t < two_finger.first_time then two_finger.first_time = info.t end
+      end
+      long_press.active = false
+    elseif cnt >= 3 then
+      -- 3-finger tap toggles the live native Perf HUD
+      perf_hud_on = not perf_hud_on
+      two_finger.active = false
+      two_finger.triggered = true
+      long_press.active = false
+      M.haptic(0.014)
+    end
+    if raw_touchpressed then return raw_touchpressed(id, x, y, dx, dy, pressure) end
+  end
+
+  local raw_touchmoved = love.touchmoved
+  function love.touchmoved(id, x, y, dx, dy, pressure)
+    local info = active_touches[id]
+    if info then info.x, info.y = x, y end
+    if long_press.active then
+      local ddx = x - long_press.start_x
+      local ddy = y - long_press.start_y
+      if ddx * ddx + ddy * ddy > 18 * 18 then
+        long_press.active = false
+      end
+    end
+    if raw_touchmoved then return raw_touchmoved(id, x, y, dx, dy, pressure) end
+  end
+
+  local raw_touchreleased = love.touchreleased
+  function love.touchreleased(id, x, y, dx, dy, pressure)
+    local now = (love.timer and love.timer.getTime()) or 0
+    active_touches[id] = nil
+    if two_finger.active and not two_finger.triggered and (now - two_finger.first_time) <= 0.42 then
+      two_finger.triggered = true
+      two_finger.active = false
+      M.stats.two_finger_count = M.stats.two_finger_count + 1
+      if G and G.CONTROLLER and G.CONTROLLER.queue_R_cursor_press then
+        G.CONTROLLER:queue_R_cursor_press(0, 0)
+      end
+      if ATB_CLEAR_PINNED_TOOLTIP then ATB_CLEAR_PINNED_TOOLTIP() end
+      M.haptic(0.016)
+    end
+    if count_table(active_touches) == 0 then
+      two_finger.active = false
+      two_finger.triggered = false
+    end
+    if raw_touchreleased then return raw_touchreleased(id, x, y, dx, dy, pressure) end
+  end
+
+  local raw_mp = love.mousepressed
+  function love.mousepressed(x, y, button, istouch)
+    if button == 1 and is_mobile_mode() then
+      long_press.active = true
+      long_press.triggered = false
+      long_press.start_x = x
+      long_press.start_y = y
+      long_press.start_time = (love.timer and love.timer.getTime()) or 0
+    end
+    if raw_mp then return raw_mp(x, y, button, istouch) end
+  end
+
+  local raw_mr = love.mousereleased
+  function love.mousereleased(x, y, button, istouch)
+    if button == 1 and long_press.triggered then
+      -- Suppress accidental card click/buy after a long-press inspect
+      long_press.active = false
+      long_press.triggered = false
+      if G and G.CONTROLLER then
+        G.CONTROLLER.L_cursor_queue = nil
+        G.CONTROLLER.is_cursor_down = false
+        G.CONTROLLER.dragging.target = nil
+        if G.CONTROLLER.cursor_down then G.CONTROLLER.cursor_down.target = nil end
+      end
+      return
+    end
+    long_press.active = false
+    if raw_mr then return raw_mr(x, y, button, istouch) end
+  end
+
+  local raw_kp = love.keypressed
+  function love.keypressed(key, scancode, isrepeat)
+    if key == 'f3' then
+      perf_hud_on = not perf_hud_on
+      return
+    elseif (key == 'acback' or (IS_ANDROID and key == 'escape')) and not isrepeat then
+      handle_back_key()
+      return
+    end
+    if raw_kp then return raw_kp(key, scancode, isrepeat) end
+  end
+
+  -- Intercept update for long-press inspection & timing telemetry
+  local raw_update = love.update
+  function love.update(dt)
+    local t0 = love.timer.getTime()
+    if long_press.active and not long_press.triggered and is_mobile_mode() then
+      if (t0 - long_press.start_time) >= 0.32 then
+        local target = G and G.CONTROLLER and (G.CONTROLLER.dragging.target or G.CONTROLLER.hovering.target)
+        if target and getmetatable(target) == Card then
+          long_press.triggered = true
+          M.stats.long_press_count = M.stats.long_press_count + 1
+          target.__mob_lp_pinned = true
+          ATB_PIN_CARD_TOOLTIP(target)
+          M.haptic(0.012)
+        else
+          long_press.active = false
+        end
+      end
+    end
+    if raw_update then raw_update(dt) end
+    local upd_ms = (love.timer.getTime() - t0) * 1000
+    M.stats.update_ms = M.stats.update_ms + (upd_ms - M.stats.update_ms) * 0.08
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- 9. Native love.run() with Same-Frame Tap Ordering Fix & Smart Background Sleep
+-- ---------------------------------------------------------------------------
+function love.run()
+  local load_t0 = love.timer.getTime()
+  if love.load then love.load(love.arg.parseGameArguments(arg), arg) end
+  M.stats.load_ms = (love.timer.getTime() - load_t0) * 1000
+  if love.timer then love.timer.step() end
+
+  local dt = 0
+  local dt_smooth = 1 / 60
+  local run_time = 0
+  local last_frame_start = love.timer.getTime()
+
+  -- Expose hook for mobile_bench.lua
+  if flags.bench then
+    local ok, bench = pcall(require, 'mobile/mobile_bench')
+    if ok and bench and type(bench.attach) == 'function' then
+      bench.attach(M)
+    end
+  end
+
+  return function()
+    run_time = love.timer.getTime()
+    local frame_dt_wall = (run_time - last_frame_start) * 1000
+    last_frame_start = run_time
+    M.stats.frame_ms = M.stats.frame_ms + (frame_dt_wall - M.stats.frame_ms) * 0.08
+    M.stats.fps = (love.timer and love.timer.getFPS()) or 0
+
+    -- Pause rendering & save battery while backgrounded
+    if IS_ANDROID and (not app_focused or not app_visible) then
+      if love.event then
+        love.event.pump()
+        for name, a, b, c, d, e, f in love.event.poll() do
+          if name == 'quit' then
+            if not love.quit or not love.quit() then return a or 0 end
+          elseif love.handlers[name] then
+            love.handlers[name](a, b, c, d, e, f)
+          end
+        end
+      end
+      love.timer.sleep(0.1)
+      return
+    end
+
+    -- Event pump preserving press-before-release ordering for fast same-frame mobile taps
+    if love.event and G and G.CONTROLLER then
+      love.event.pump()
+      local pending_press = nil
+      local pending_release = nil
+      local touched = false
+      for name, a, b, c, d, e, f in love.event.poll() do
+        if name == 'quit' then
+          if not love.quit or not love.quit() then
+            return a or 0
+          end
+        end
+        if name == 'touchpressed' then
+          touched = true
+          if love.handlers.touchpressed then love.handlers.touchpressed(a, b, c, d, e, f) end
+        elseif name == 'mousepressed' then
+          pending_press = { a, b, c, d, e, f }
+        elseif name == 'mousereleased' and pending_press then
+          pending_release = { a, b, c, d, e, f }
+        elseif love.handlers[name] then
+          love.handlers[name](a, b, c, d, e, f)
+        end
+      end
+      if pending_press then
+        love.handlers.mousepressed(pending_press[1], pending_press[2], pending_press[3], touched or pending_press[4])
+      end
+      if pending_release then
+        love.handlers.mousereleased(pending_release[1], pending_release[2], pending_release[3], touched or pending_release[4])
+      end
+    end
+
+    if love.timer then dt = love.timer.step() end
+    dt_smooth = math.min(0.8 * dt_smooth + 0.2 * dt, 0.1)
+
+    if love.update then love.update(dt_smooth) end
+
+    if love.graphics and love.graphics.isActive() then
+      if love.draw then love.draw() end
+      love.graphics.present()
+    end
+
+    if M.on_bench_frame then M.on_bench_frame(dt) end
+
+    run_time = math.min(love.timer.getTime() - run_time, 0.1)
+    local cap = flags.fps_cap or (G and G.FPS_CAP) or (IS_MOBILE_ENV and 60 or 500)
+    if cap > 0 and run_time < 1.0 / cap then
+      love.timer.sleep(1.0 / cap - run_time)
+    end
+  end
+end
+
+_G.BALATRO_MOBILE = M
+return M

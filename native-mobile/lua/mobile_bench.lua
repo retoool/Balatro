@@ -1,0 +1,475 @@
+-- Automated Native LÖVE 11.5 + LuaJIT Benchmark & Mobile Interaction Verification Driver
+-- Activated ONLY when --bench is passed on CLI. Zero overhead in normal gameplay.
+
+local B = {}
+
+local function json_escape(s)
+  return tostring(s)
+    :gsub('\\', '\\\\')
+    :gsub('"', '\\"')
+    :gsub('\n', '\\n')
+    :gsub('\r', '\\r')
+    :gsub('\t', '\\t')
+end
+
+local function to_json(v, indent)
+  indent = indent or 0
+  local pad = string.rep('  ', indent)
+  local pad_in = string.rep('  ', indent + 1)
+  local t = type(v)
+  if v == nil then return 'null'
+  elseif t == 'boolean' then return v and 'true' or 'false'
+  elseif t == 'number' then
+    if v ~= v or v == math.huge or v == -math.huge then return '0' end
+    return string.format('%.4g', v):find('e') and string.format('%.4f', v) or tostring(math.floor(v * 1000 + 0.5) / 1000)
+  elseif t == 'string' then return '"' .. json_escape(v) .. '"'
+  elseif t == 'table' then
+    local is_arr = true
+    local n = 0
+    for k in pairs(v) do
+      n = n + 1
+      if type(k) ~= 'number' or k < 1 or math.floor(k) ~= k then is_arr = false; break end
+    end
+    if n == 0 then return '{}' end
+    if is_arr and n == #v then
+      local out = {}
+      for i = 1, #v do out[i] = to_json(v[i], indent + 1) end
+      return '[' .. table.concat(out, ', ') .. ']'
+    else
+      local keys = {}
+      for k in pairs(v) do keys[#keys + 1] = tostring(k) end
+      table.sort(keys)
+      local out = {}
+      for _, k in ipairs(keys) do
+        local val = v[k]
+        if val == nil then val = v[tonumber(k)] end
+        out[#out + 1] = pad_in .. '"' .. json_escape(k) .. '": ' .. to_json(val, indent + 1)
+      end
+      return '{\n' .. table.concat(out, ',\n') .. '\n' .. pad .. '}'
+    end
+  end
+  return 'null'
+end
+
+local function obj_screen_center(obj)
+  if not obj then return nil, nil end
+  local b = obj.VT or obj.T
+  if not b then return nil, nil end
+  local denom = (G.TILESCALE or 1) * (G.TILESIZE or 1)
+  local ox = (obj.container and obj.container ~= obj and obj.container.T and obj.container.T.x) or 0
+  local oy = (obj.container and obj.container ~= obj and obj.container.T and obj.container.T.y) or 0
+  return (b.x + b.w * 0.5 + ox) * denom, (b.y + b.h * 0.5 + oy) * denom
+end
+
+local function uie_screen_center(uie)
+  if not uie then return nil, nil end
+  return obj_screen_center(uie)
+end
+
+local function fast_tap(x, y, touch)
+  -- Simulate real same-frame mobile tap: press + move + release
+  if love.mousemoved then love.mousemoved(x, y, 0, 0, touch ~= false) end
+  if G and G.CONTROLLER and G.CURSOR and G.CURSOR.T then
+    local denom = (G.TILESCALE or 1) * (G.TILESIZE or 1)
+    G.CURSOR.T.x = x / denom
+    G.CURSOR.T.y = y / denom
+    G.CONTROLLER.cursor_position.x = x
+    G.CONTROLLER.cursor_position.y = y
+    if G.CONTROLLER.get_cursor_collision then pcall(G.CONTROLLER.get_cursor_collision, G.CONTROLLER, G.CURSOR.T) end
+    if G.CONTROLLER.update_focus then pcall(G.CONTROLLER.update_focus, G.CONTROLLER) end
+    if G.CONTROLLER.set_cursor_hover then pcall(G.CONTROLLER.set_cursor_hover, G.CONTROLLER) end
+  end
+  love.mousepressed(x, y, 1, touch ~= false)
+  love.mousereleased(x, y, 1, touch ~= false)
+end
+
+local function summarize_samples(samples, mob)
+  if #samples == 0 then return {} end
+  local total = 0
+  local sorted = {}
+  for i = 1, #samples do
+    local d = samples[i]
+    total = total + d
+    sorted[i] = d
+  end
+  table.sort(sorted)
+  local pct = function(p) return sorted[math.max(1, math.min(#sorted, math.floor(#sorted * p + 0.5)))] end
+  local st = mob.stats.gfx_stats or love.graphics.getStats()
+  local win_w, win_h = love.graphics.getDimensions()
+  local cw, ch = G.CANVAS:getDimensions()
+  local bw, bh = G.__mob_bg_canvas and G.__mob_bg_canvas:getDimensions() or 0, 0
+  if G.__mob_bg_canvas then bw, bh = G.__mob_bg_canvas:getDimensions() end
+  return {
+    frames = #samples,
+    elapsedMs = total,
+    avgFps = (#samples / (total / 1000)),
+    avgFrameMs = total / #samples,
+    p50FrameMs = pct(0.50),
+    p95FrameMs = pct(0.95),
+    maxFrameMs = sorted[#sorted],
+    luaUpdateMs = mob.stats.update_ms,
+    luaDrawMs = mob.stats.draw_ms,
+    luaTotalMs = mob.stats.update_ms + mob.stats.draw_ms,
+    drawCalls = st.drawcalls or 0,
+    canvasSwitches = st.canvasswitches or 0,
+    shaderSwitches = st.shaderswitches or 0,
+    textureMemMB = (st.texturememory or 0) / (1024 * 1024),
+    luaGcMB = collectgarbage('count') / 1024,
+    winW = win_w,
+    winH = win_h,
+    canvasW = cw,
+    canvasH = ch,
+    bgCanvasW = bw,
+    bgCanvasH = bh,
+    canvasScale = mob.stats.canvas_scale,
+    bgScale = mob.stats.bg_scale,
+  }
+end
+
+local function write_screenshot(dir, name)
+  if not dir or dir == '' then return end
+  local target_path = dir:gsub('[\\/]+$', '') .. '/' .. name
+  love.graphics.captureScreenshot(function(img_data)
+    local ok, fdata = pcall(img_data.encode, img_data, 'png')
+    if ok and fdata then
+      local f = io.open(target_path, 'wb')
+      if f then
+        f:write(fdata:getString())
+        f:close()
+        print('[BENCH] saved screenshot: ' .. target_path)
+      end
+    end
+  end)
+end
+
+function B.attach(mob)
+  local boot_t0 = love.timer.getTime()
+  local stage = 'wait_menu'
+  local stage_frames = 0
+  local stage_t0 = love.timer.getTime()
+  local samples = {}
+  local last_tick = nil
+  local results = {
+    engine = 'LOVE ' .. table.concat({ love.getVersion() }, '.') .. ' (native)',
+    os = love.system.getOS(),
+    jit = jit and { status = { jit.status() }, version = jit.version, arch = jit.arch } or { enabled = false },
+    gpu = {},
+    scenarios = {},
+    interactions = {},
+    errors = {},
+  }
+  if love.graphics.getRendererInfo then
+    local name, ver, vendor, device = love.graphics.getRendererInfo()
+    results.gpu = { renderer = name, version = ver, vendor = vendor, device = device }
+  end
+  results.safeInsets = {
+    left = mob.stats.safe_left,
+    right = mob.stats.safe_right,
+    top = mob.stats.safe_top,
+    bottom = mob.stats.safe_bottom,
+  }
+
+  local function finish()
+    local out_path = mob.flags.bench_out
+    local json = to_json(results, 0)
+    if out_path and out_path ~= '' then
+      local f = io.open(out_path, 'wb')
+      if f then
+        f:write(json)
+        f:close()
+        print('[BENCH] wrote results to ' .. out_path)
+      end
+    end
+    print('[BENCH_JSON_BEGIN]\n' .. json .. '\n[BENCH_JSON_END]')
+    love.event.quit(0)
+  end
+
+  local hands_before_play = nil
+
+  local function next_stage(name)
+    stage = name
+    stage_frames = 0
+    stage_t0 = love.timer.getTime()
+    samples = {}
+    last_tick = nil
+    print('[BENCH] -> stage: ' .. name)
+  end
+
+  mob.on_bench_frame = function()
+    local now = love.timer.getTime()
+    local elapsed = now - stage_t0
+    if last_tick then
+      samples[#samples + 1] = (now - last_tick) * 1000
+    end
+    last_tick = now
+    stage_frames = stage_frames + 1
+
+    local ok, err = pcall(function()
+      if stage == 'wait_menu' then
+        if G and G.STATE == G.STATES.MENU and G.MAIN_MENU_UI and elapsed >= 0.4 then
+          results.loadMs = mob.stats.load_ms or 0
+          results.menuReadyMs = (now - boot_t0) * 1000
+          next_stage('warmup_title')
+        elseif elapsed > 30 then
+          results.errors[#results.errors + 1] = 'timeout waiting for menu (state=' .. tostring(G and G.STATE) .. ')'
+          finish()
+        end
+
+      elseif stage == 'warmup_title' then
+        if stage_frames >= 60 and elapsed >= 0.5 then
+          next_stage('measure_title')
+        end
+
+      elseif stage == 'measure_title' then
+        if stage_frames >= 180 and elapsed >= 2.0 then
+          results.scenarios.title_1280x720 = summarize_samples(samples, mob)
+          -- Switch to simulated 20:9 mobile phone (1600x720) with punch-hole camera cutout
+          love.window.updateMode(1600, 720, { resizable = true, vsync = 0, highdpi = true })
+          love.resize(love.graphics.getDimensions())
+          if G.FUNCS and G.FUNCS.start_run then
+            G.FUNCS.start_run(nil, { stake = 1, seed = 'NATBENCH' })
+          end
+          next_stage('wait_blind_select')
+        end
+
+      elseif stage == 'wait_blind_select' then
+        if G and G.STATE == G.STATES.BLIND_SELECT and G.blind_select and G.blind_prompt_box
+           and G.CONTROLLER and not G.CONTROLLER.locked and elapsed >= 1.5 then
+          local ok_sb, err_sb = pcall(G.FUNCS.select_blind, { config = { ref_table = G.P_BLINDS.bl_small } })
+          if not ok_sb then
+            results.errors[#results.errors + 1] = 'select_blind err: ' .. tostring(err_sb)
+          end
+          next_stage('wait_hand')
+        elseif elapsed > 20 then
+          results.errors[#results.errors + 1] = 'timeout waiting for blind_select (state=' .. tostring(G and G.STATE) .. ')'
+          finish()
+        end
+
+      elseif stage == 'wait_hand' then
+        if G and G.STATE == G.STATES.SELECTING_HAND and G.hand and G.hand.cards and #G.hand.cards >= 7 and elapsed >= 1.5 then
+          G.SETTINGS.GAMESPEED = 1
+          next_stage('measure_mobile_idle')
+        elseif elapsed > 20 then
+          results.errors[#results.errors + 1] = 'timeout waiting for selecting_hand (state=' .. tostring(G and G.STATE) .. ', cards=' .. tostring(G and G.hand and G.hand.cards and #G.hand.cards) .. ')'
+          finish()
+        end
+
+      elseif stage == 'measure_mobile_idle' then
+        if stage_frames >= 180 and elapsed >= 2.0 then
+          results.scenarios.mobile_1600x720_idle = summarize_samples(samples, mob)
+          -- Move cursor off cards so idle screenshot is clean
+          if love.mousemoved then love.mousemoved(10, 10, 0, 0, false) end
+          if G.CONTROLLER and G.CURSOR and G.CURSOR.T then
+            local denom = (G.TILESCALE or 1) * (G.TILESIZE or 1)
+            G.CURSOR.T.x, G.CURSOR.T.y = 10 / denom, 10 / denom
+            G.CONTROLLER.cursor_position.x, G.CONTROLLER.cursor_position.y = 10, 10
+          end
+          next_stage('shot_mobile_idle')
+        end
+
+      elseif stage == 'shot_mobile_idle' then
+        if not results._shot and elapsed >= 0.15 then
+          results._shot = true
+          write_screenshot(mob.flags.shot_dir, '01_mobile_20_9_gameplay.png')
+        elseif elapsed >= 0.35 then
+          results._shot = nil
+          next_stage('test_fast_tap_select')
+        end
+
+      elseif stage == 'test_fast_tap_select' then
+        if not results._t1 and elapsed >= 0.15 then
+          results._t1 = true
+          local x1, y1 = obj_screen_center(G.hand.cards[1])
+          if x1 then fast_tap(x1, y1, true) end
+        elseif not results._t2 and elapsed >= 0.50 then
+          results._t2 = true
+          local x2, y2 = obj_screen_center(G.hand.cards[2])
+          if x2 then fast_tap(x2, y2, true) end
+        elseif not results._shot and elapsed >= 0.95 then
+          results._shot = true
+          local hl = G.hand and G.hand.highlighted and #G.hand.highlighted or 0
+          local pinned = (G.__atb_pinned_card ~= nil)
+          local hand_name = G.GAME and G.GAME.current_round and G.GAME.current_round.current_hand and G.GAME.current_round.current_hand.handname
+          results.interactions.fast_tap_select_and_tooltip = {
+            pass = (hl == 2 and pinned),
+            highlightedCount = hl,
+            tooltipPinned = pinned,
+            handName = hand_name,
+          }
+          write_screenshot(mob.flags.shot_dir, '02_mobile_card_selected_tooltip.png')
+        elseif elapsed >= 1.20 then
+          results._t1, results._t2, results._shot = nil, nil, nil
+          next_stage('test_two_finger_deselect')
+        end
+
+      elseif stage == 'test_two_finger_deselect' then
+        if not results._t1 and elapsed >= 0.1 then
+          results._t1 = true
+          love.touchpressed('f1', 500, 300, 0, 0, 1)
+          love.touchpressed('f2', 580, 300, 0, 0, 1)
+        elseif not results._t2 and elapsed >= 0.25 then
+          results._t2 = true
+          love.touchreleased('f1', 500, 300, 0, 0, 0)
+          love.touchreleased('f2', 580, 300, 0, 0, 0)
+        elseif elapsed >= 0.65 then
+          results._t1, results._t2 = nil, nil
+          local hl = G.hand and G.hand.highlighted and #G.hand.highlighted or 0
+          results.interactions.two_finger_deselect = {
+            pass = (hl == 0),
+            highlightedAfter = hl,
+            twoFingerEvents = mob.stats.two_finger_count,
+          }
+          next_stage('test_long_press_inspect')
+        end
+
+      elseif stage == 'test_long_press_inspect' then
+        if not results._t1 and elapsed >= 0.10 then
+          results._t1 = true
+          local x3, y3 = obj_screen_center(G.hand.cards[3])
+          results._lpX, results._lpY = x3, y3
+          if x3 then
+            local denom = (G.TILESCALE or 1) * (G.TILESIZE or 1)
+            G.CURSOR.T.x, G.CURSOR.T.y = x3 / denom, y3 / denom
+            G.CONTROLLER.cursor_position.x, G.CONTROLLER.cursor_position.y = x3, y3
+            pcall(G.CONTROLLER.get_cursor_collision, G.CONTROLLER, G.CURSOR.T)
+            pcall(G.CONTROLLER.update_focus, G.CONTROLLER)
+            pcall(G.CONTROLLER.set_cursor_hover, G.CONTROLLER)
+            love.mousepressed(x3, y3, 1, true)
+          end
+        elseif not results._t2 and elapsed >= 0.55 then
+          results._t2 = true
+          if results._lpX then love.mousereleased(results._lpX, results._lpY, 1, true) end
+        elseif elapsed >= 0.85 then
+          local hl = G.hand and G.hand.highlighted and #G.hand.highlighted or 0
+          local pinned = (G.__atb_pinned_card ~= nil)
+          results.interactions.long_press_inspect_no_select = {
+            pass = (mob.stats.long_press_count >= 1 and pinned and hl == 0),
+            longPressEvents = mob.stats.long_press_count,
+            tooltipPinned = pinned,
+            highlightedCount = hl,
+          }
+          results._t1, results._t2, results._lpX, results._lpY = nil, nil, nil, nil
+          next_stage('test_deck_preview_and_modal')
+        end
+
+      elseif stage == 'test_deck_preview_and_modal' then
+        if not results._t1 and elapsed >= 0.15 then
+          results._t1 = true
+          local dx, dy = obj_screen_center(G.deck)
+          if dx then fast_tap(dx, dy, true) end
+        elseif not results._shot1 and elapsed >= 0.80 then
+          results._shot1 = true
+          results.interactions.deck_single_tap_preview = { pass = (G.deck_preview ~= nil) }
+          write_screenshot(mob.flags.shot_dir, '03_mobile_deck_preview.png')
+        elseif not results._t2 and elapsed >= 1.05 then
+          results._t2 = true
+          local btn = G.deck_preview and G.deck_preview.get_UIE_by_ID and G.deck_preview:get_UIE_by_ID('atb_deck_detail_btn')
+          local bx, by = uie_screen_center(btn)
+          if bx then fast_tap(bx, by, true) elseif G.FUNCS.atb_open_full_deck then G.FUNCS.atb_open_full_deck() end
+        elseif not results._shot2 and elapsed >= 1.85 then
+          results._shot2 = true
+          results.interactions.deck_full_modal_open = { pass = (G.VIEWING_DECK == true and G.OVERLAY_MENU ~= nil) }
+          write_screenshot(mob.flags.shot_dir, '04_mobile_full_deck_modal.png')
+        elseif not results._t3 and elapsed >= 2.10 then
+          results._t3 = true
+          fast_tap(30, 30, true)
+        elseif elapsed >= 2.65 then
+          results._t1, results._t2, results._t3, results._shot1, results._shot2 = nil, nil, nil, nil, nil
+          results.interactions.deck_backdrop_close = { pass = (G.OVERLAY_MENU == nil) }
+          next_stage('test_play_hand')
+        end
+
+      elseif stage == 'test_play_hand' then
+        if not results._t1 and elapsed >= 0.15 then
+          results._t1 = true
+          hands_before_play = G.GAME.current_round.hands_left
+          local x1, y1 = obj_screen_center(G.hand.cards[1])
+          if x1 then fast_tap(x1, y1, true) end
+        elseif not results._t2 and elapsed >= 0.50 then
+          results._t2 = true
+          local pb = G.buttons and G.buttons.get_UIE_by_ID and G.buttons:get_UIE_by_ID('play_button')
+          local px, py = uie_screen_center(pb)
+          if px then fast_tap(px, py, true) end
+        elseif elapsed >= 4.2 and G.STATE == G.STATES.SELECTING_HAND then
+          results._t1, results._t2 = nil, nil
+          local after = G.GAME.current_round.hands_left
+          results.interactions.play_hand_scoring = {
+            pass = (hands_before_play ~= nil and after < hands_before_play),
+            handsBefore = hands_before_play,
+            handsAfter = after,
+          }
+          love.window.updateMode(1000, 1120, { resizable = true, vsync = 0, highdpi = true })
+          love.resize(love.graphics.getDimensions())
+          next_stage('warmup_foldable')
+        elseif elapsed >= 8.0 then
+          results._t1, results._t2 = nil, nil
+          local after = G.GAME.current_round.hands_left
+          results.interactions.play_hand_scoring = {
+            pass = (hands_before_play ~= nil and after < hands_before_play),
+            handsBefore = hands_before_play,
+            handsAfter = after,
+          }
+          love.window.updateMode(1000, 1120, { resizable = true, vsync = 0, highdpi = true })
+          love.resize(love.graphics.getDimensions())
+          next_stage('warmup_foldable')
+        end
+
+      elseif stage == 'warmup_foldable' then
+        if stage_frames >= 60 and elapsed >= 0.8 then
+          next_stage('measure_foldable')
+        end
+
+      elseif stage == 'measure_foldable' then
+        if not results._shot and stage_frames >= 120 and elapsed >= 1.5 then
+          results._shot = true
+          results.scenarios.foldable_square_1000x1120 = summarize_samples(samples, mob)
+          write_screenshot(mob.flags.shot_dir, '05_foldable_square_gameplay.png')
+        elseif results._shot and elapsed >= 1.85 then
+          results._shot = nil
+          if G and G.SETTINGS then G.SETTINGS.mobile_render_cap = 960 end
+          love.window.updateMode(2532, 1170, { resizable = true, vsync = 0, highdpi = true })
+          love.resize(love.graphics.getDimensions())
+          next_stage('warmup_mobile_3x')
+        end
+
+      elseif stage == 'warmup_mobile_3x' then
+        if stage_frames >= 60 and elapsed >= 0.6 then
+          next_stage('measure_mobile_3x')
+        end
+
+      elseif stage == 'measure_mobile_3x' then
+        if not results._shot and stage_frames >= 120 and elapsed >= 1.5 then
+          results._shot = true
+          results.scenarios.mobile_2532x1170_cap960 = summarize_samples(samples, mob)
+          write_screenshot(mob.flags.shot_dir, '06_mobile_3x_cap960.png')
+        elseif results._shot and elapsed >= 1.85 then
+          results._shot = nil
+          if G and G.SETTINGS then G.SETTINGS.mobile_render_cap = 0 end
+          love.window.updateMode(1600, 720, { resizable = true, vsync = 0, highdpi = true })
+          love.resize(love.graphics.getDimensions())
+          next_stage('verify_resize_back')
+        end
+
+      elseif stage == 'verify_resize_back' then
+        if elapsed >= 0.4 then
+          local w, h = love.graphics.getDimensions()
+          results.interactions.foldable_resize_roundtrip = {
+            pass = (w > h and G.ROOM ~= nil and G.ROOM.T.w > 0),
+            restoredW = w,
+            restoredH = h,
+          }
+          next_stage('done')
+          finish()
+        end
+      end
+    end)
+
+    if not ok then
+      results.errors[#results.errors + 1] = stage .. ': ' .. tostring(err)
+      print('[BENCH ERROR] ' .. stage .. ': ' .. tostring(err))
+      finish()
+    end
+  end
+end
+
+return B
