@@ -834,15 +834,19 @@ do
 
   local function sync_cards_scale(scale)
     if not G then return end
+    local card_w = G.CARD_W or 2.0488
     local seen = {}
     local function apply_list(list)
       if type(list) ~= 'table' then return end
       for i = 1, #list do
         local c = list[i]
         if c and not seen[c] and c.T then
-          seen[c] = true
-          c.T.scale = scale
-          if c.VT then c.VT.scale = scale end
+          local is_std = c.__mob_std_card or (c.T.w and c.T.w >= card_w * 0.95 and c.T.w <= card_w * 1.15)
+          if is_std then
+            seen[c] = true
+            c.T.scale = scale
+            if c.VT then c.VT.scale = scale end
+          end
         end
       end
     end
@@ -851,6 +855,44 @@ do
     if G.consumeables then apply_list(G.consumeables.cards) end
     if G.hand then apply_list(G.hand.cards) end
     if G.play then apply_list(G.play.cards) end
+    if G.shop_jokers then apply_list(G.shop_jokers.cards) end
+    if G.shop_vouchers then apply_list(G.shop_vouchers.cards) end
+    if G.pack_cards then apply_list(G.pack_cards.cards) end
+  end
+
+  local function is_active_hand_state()
+    return (not G.deck_preview) and G.STATES and (G.STATE == G.STATES.SELECTING_HAND or G.STATE == G.STATES.DRAW_TO_HAND)
+  end
+
+  local function get_hand_desired_h(mobile_mode)
+    if not mobile_mode then return 0.95 * (G.CARD_H or 2.751) end
+    -- Keep exact desktop height outside hand states so bmi/bm-anchored Blind Select & Round Eval align identically
+    if is_active_hand_state() then
+      return 1.12 * (G.CARD_H or 2.751)
+    end
+    return 0.95 * (G.CARD_H or 2.751)
+  end
+
+  local function get_hand_desired_y(mobile_mode)
+    if not G or not G.hand or not G.hand.T then return 0 end
+    if not mobile_mode then
+      return G.TILE_H - G.hand.T.h
+    end
+    if is_active_hand_state() then
+      local lift = is_tabletop_active() and 0.42 or 1.62
+      return G.TILE_H - G.hand.T.h - lift
+    end
+    -- Preserve exact desktop baseline (G.TILE_H - 0.95 * G.CARD_H) so Shop / Blind Select / Round Eval / Packs align identically
+    return G.TILE_H - 0.95 * G.CARD_H
+  end
+
+  local function sync_buttons_visibility()
+    if not G or not G.buttons or not G.buttons.states then return end
+    if is_mobile_mode() and (is_tabletop_active() or G.deck_preview) then
+      G.buttons.states.visible = false
+    elseif G.STATES and G.STATE == G.STATES.SELECTING_HAND and not G.deck_preview then
+      G.buttons.states.visible = true
+    end
   end
 
   function ATB_CLEAR_PINNED_TOOLTIP(except_card)
@@ -902,20 +944,126 @@ do
     end
   end
 
-  -- Enlarge cards slightly and extend tap timeout for touch friendliness
+  -- Enlarge standard gameplay cards slightly (leaving miniature view_deck & oversized boosters at native scale)
   if Card and type(Card.init) == 'function' then
     local raw_card_init = Card.init
     function Card:init(X, Y, W, H, card, center, params)
-      if is_mobile_mode() and W and H and G and G.CARD_W and G.CARD_H
-         and math.abs(W - G.CARD_W) < 0.05 and math.abs(H - G.CARD_H) < 0.05 then
+      local is_std_card = is_mobile_mode() and W and H and G and G.CARD_W and G.CARD_H
+        and math.abs(W - G.CARD_W) < 0.05 and math.abs(H - G.CARD_H) < 0.05
+      if is_std_card then
         W = W * MOBILE_CARD_SIZE_MULT
         H = H * MOBILE_CARD_SIZE_MULT
       end
       local ret = raw_card_init(self, X, Y, W, H, card, center, params)
       if is_mobile_mode() then
         self.click_timeout = 0.6
-        self.T.scale = MOBILE_CARD_VISUAL_SCALE
-        if self.VT then self.VT.scale = self.T.scale end
+        if is_std_card then
+          self.__mob_std_card = true
+          self.T.scale = MOBILE_CARD_VISUAL_SCALE
+          if self.VT then self.VT.scale = self.T.scale end
+        end
+      end
+      return ret
+    end
+  end
+
+  -- Enlarge Booster Pack CardArea height/width cleanly for mobile cards
+  if CardArea and type(CardArea.init) == 'function' then
+    local raw_cardarea_init = CardArea.init
+    function CardArea:init(X, Y, W, H, config)
+      if is_mobile_mode() and config and config.type == 'consumeable' and G and G.CARD_H and G.CARD_W
+         and H and math.abs(H - 1.05 * G.CARD_H) < 0.05 then
+        W = math.min(W * 1.08, 6.2 * G.CARD_W)
+        H = 1.12 * G.CARD_H
+        config.card_w = G.CARD_W * MOBILE_CARD_SIZE_MULT
+      end
+      return raw_cardarea_init(self, X, Y, W, H, config)
+    end
+  end
+
+  -- Enlarge Shop CardAreas on mobile so enlarged cards clear borders & labels
+  if G and G.UIDEF and type(G.UIDEF.shop) == 'function' then
+    local raw_shop_uidef = G.UIDEF.shop
+    G.UIDEF.shop = function(...)
+      local ret = raw_shop_uidef(...)
+      if is_mobile_mode() and G.CARD_W and G.CARD_H then
+        if G.shop_jokers and G.shop_jokers.T then
+          local jmax = (G.GAME and G.GAME.shop and G.GAME.shop.joker_max) or 2
+          G.shop_jokers.card_w = G.CARD_W * MOBILE_CARD_SIZE_MULT
+          G.shop_jokers.T.w = math.max(G.shop_jokers.T.w, jmax * 1.14 * G.CARD_W)
+          G.shop_jokers.T.h = 1.12 * G.CARD_H
+          safe_call(G.shop_jokers, 'hard_set_VT')
+        end
+        if G.shop_vouchers and G.shop_vouchers.T then
+          G.shop_vouchers.T.h = 1.12 * G.CARD_H
+          safe_call(G.shop_vouchers, 'hard_set_VT')
+        end
+        if G.shop_booster and G.shop_booster.T then
+          G.shop_booster.T.h = math.max(G.shop_booster.T.h, 1.15 * G.CARD_H)
+          safe_call(G.shop_booster, 'hard_set_VT')
+        end
+      end
+      return ret
+    end
+  end
+
+    -- Adjust Shop card price / buy / buy_and_use offsets for enlarged standard cards
+  if type(create_shop_card_ui) == 'function' then
+    local raw_create_shop_card_ui = create_shop_card_ui
+    create_shop_card_ui = function(card, type_arg, area)
+      local ret = raw_create_shop_card_ui(card, type_arg, area)
+      if is_mobile_mode() and G and G.E_MANAGER and Event then
+        G.E_MANAGER:add_event(Event({
+          trigger = 'after',
+          delay = 0.45,
+          blocking = false,
+          blockable = false,
+          func = function()
+            if card and not card.REMOVED and card.__mob_std_card and card.children then
+              if card.children.price and card.children.price.alignment and card.children.price.alignment.offset then
+                card.children.price.alignment.offset.y = 0.24
+                card.children.price.alignment.prev_type = nil
+                safe_call(card.children.price, 'align_to_major')
+              end
+              if card.children.buy_button and card.children.buy_button.alignment and card.children.buy_button.alignment.offset then
+                card.children.buy_button.alignment.offset.y = -0.16
+                card.children.buy_button.alignment.prev_type = nil
+                safe_call(card.children.buy_button, 'align_to_major')
+              end
+              if card.children.buy_and_use_button and card.children.buy_and_use_button.alignment and card.children.buy_and_use_button.alignment.offset then
+                card.children.buy_and_use_button.alignment.offset.x = -0.16
+                card.children.buy_and_use_button.alignment.prev_type = nil
+                safe_call(card.children.buy_and_use_button, 'align_to_major')
+              end
+            end
+            return true
+          end,
+        }))
+      end
+      return ret
+    end
+  end
+
+  -- Slightly lower G.shop on mobile so $ price tags always clear enlarged G.jokers bottom edge
+  if Game and type(Game.update_shop) == 'function' then
+    local raw_update_shop = Game.update_shop
+    function Game:update_shop(dt)
+      local was_complete = G.STATE_COMPLETE
+      local ret = raw_update_shop(self, dt)
+      if is_mobile_mode() and not was_complete and G.E_MANAGER and Event then
+        G.E_MANAGER:add_event(Event({
+          trigger = 'after',
+          delay = 0.05,
+          blocking = false,
+          blockable = false,
+          func = function()
+            if G.STATE == G.STATES.SHOP and G.shop and G.shop.alignment and G.shop.alignment.offset
+               and G.shop.alignment.offset.y < -5.05 then
+              G.shop.alignment.offset.y = -4.95
+            end
+            return true
+          end,
+        }))
       end
       return ret
     end
@@ -970,6 +1118,28 @@ do
       local ret = raw_card_highlight(self, is_highlighted)
       if is_mobile_mode() then
         if is_highlighted then
+          if self.children and self.children.use_button and self.children.use_button.alignment then
+            local al = self.children.use_button.alignment
+            al.offset = al.offset or { x = 0, y = 0 }
+            if G and (self.area == G.jokers or self.area == G.consumeables) then
+              local unit_px = (G.TILESIZE and G.TILESCALE) and (G.TILESIZE * G.TILESCALE) or 1
+              local vis_right = (G.__mob_win_w or 0) / math.max(1, unit_px) - ((G.ROOM and G.ROOM.T and G.ROOM.T.x) or 0)
+              if vis_right > 0 and self.T and (self.T.x + self.T.w + 1.25 > vis_right) then
+                al.type = 'cl'
+                al.offset.x = 0.24
+                al.offset.y = 0
+              else
+                al.offset.x = (self.ability and self.ability.consumeable and -0.1 or 0) - 0.26
+                al.offset.y = 0
+              end
+              al.prev_type = nil
+              safe_call(self.children.use_button, 'align_to_major')
+            elseif G and self.area == G.pack_cards then
+              al.offset.y = 0.78
+              al.prev_type = nil
+              safe_call(self.children.use_button, 'align_to_major')
+            end
+          end
           ATB_PIN_CARD_TOOLTIP(self)
           M.haptic(0.012)
         elseif G and G.__atb_pinned_card == self then
@@ -1308,9 +1478,7 @@ do
         safe_call(G.deck_preview, 'remove')
         G.deck_preview = nil
       end
-      if G.buttons and G.buttons.states then
-        G.buttons.states.visible = true
-      end
+      sync_buttons_visibility()
     end
 
     G.FUNCS.atb_open_full_deck = function(e)
@@ -1657,12 +1825,11 @@ do
           is_deck_view_badge = true
         elseif args.definition.config._atb_hand_buttons then
           args.config.align = 'bm'
-          args.config.offset = { x = 0, y = 0.68 }
+          args.config.offset = { x = 0, y = 0.44 }
         elseif args.config.align == 'cm' and args.config.major and args.config.major == args.config.parent then
-          if G and args.config.parent == G.deck then
-            args.config.offset = { x = 0, y = 0.20 }
-          elseif G and args.config.parent == G.hand then
-            args.config.offset = { x = 0, y = 0.04 }
+          if G and (args.config.parent == G.deck or args.config.parent == G.hand
+             or args.config.parent == G.jokers or args.config.parent == G.consumeables) then
+            args.config.offset = { x = 0, y = 0.08 }
           end
         end
       end
@@ -1680,8 +1847,13 @@ do
       if not is_mobile_mode() or not G or self ~= G.hand then
         return raw_cardarea_move(self, dt)
       end
-      local lift = (not G.deck_preview and (G.STATE == G.STATES.SELECTING_HAND or G.STATE == G.STATES.DRAW_TO_HAND)) and 1.84 or 0
-      local desired_y = G.TILE_H - G.hand.T.h - lift
+      local desired_h = get_hand_desired_h(true)
+      if math.abs(G.hand.T.h - desired_h) > 1e-4 then
+        G.hand.T.h = desired_h
+        if G.hand.VT then G.hand.VT.h = desired_h end
+        reset_area_uibox(G.hand)
+      end
+      local desired_y = get_hand_desired_y(true)
       local rdt = math.max(0, G.real_dt or dt or 0.016)
       local alpha = math.min(1, 15 * rdt)
       G.hand.T.y = alpha * desired_y + (1 - alpha) * G.hand.T.y
@@ -1689,6 +1861,7 @@ do
       if G.STATE == G.STATES.TUTORIAL and G.play and G.play.T then
         G.play.T.y = G.hand.T.y - 3.6
       end
+      sync_buttons_visibility()
       if Moveable and type(Moveable.move) == 'function' then Moveable.move(self, dt) end
       if type(self.align_cards) == 'function' then self:align_cards() end
     end
@@ -1967,9 +2140,12 @@ do
     local prev_dims = {}
     for _, area in ipairs({ G.hand, G.jokers, G.consumeables, G.deck }) do
       if area and area.T then
-        prev_dims[area] = { w = area.T.w, h = area.T.h }
+        prev_dims[area] = { x = area.T.x, y = area.T.y, w = area.T.w, h = area.T.h }
       end
     end
+
+    local area_h = mobile_mode and (1.12 * G.CARD_H) or (0.95 * G.CARD_H)
+    local hand_h = get_hand_desired_h(mobile_mode)
 
     if wide_mobile then
       local extra_w = math.max(0, math.min(vis_w - 22.1, 5.5))
@@ -1988,18 +2164,19 @@ do
 
         local play_left = 4.86 - left_shift + hud_safe_shift
         if G.deck and G.deck.T then
-          G.deck.T.h = 1.12 * G.CARD_H
+          G.deck.T.h = area_h
           G.deck.T.x = G.TILE_W + right_shift - G.deck.T.w - 0.35 - right_safe_shift
-          G.deck.T.y = G.TILE_H - G.deck.T.h - 0.30
+          G.deck.T.y = G.TILE_H - G.deck.T.h - 0.42
         end
 
         if G.hand and G.hand.T then
           local deck_x = (G.deck and G.deck.T and G.deck.T.x) or (G.TILE_W + right_shift - 2.6 - right_safe_shift)
           local hand_right = deck_x - 0.45
           local base_hand_w = 6 * G.CARD_W
+          G.hand.T.h = hand_h
           G.hand.T.w = math.min(base_hand_w + extra_w * 0.70, math.max(base_hand_w, hand_right - play_left))
           G.hand.T.x = play_left + (hand_right - play_left - G.hand.T.w) * 0.5
-          G.hand.T.y = G.TILE_H - G.hand.T.h - 1.84
+          G.hand.T.y = get_hand_desired_y(true)
         end
 
         if G.play and G.play.T and G.hand and G.hand.T then
@@ -2011,12 +2188,14 @@ do
         if G.jokers and G.jokers.T then
           local top_right = G.TILE_W + right_shift - 0.9 - right_safe_shift
           local top_avail = math.max(14.95, top_right - play_left)
+          G.jokers.T.h = area_h
           G.jokers.T.w = math.min(4.9 * G.CARD_W + extra_w * 0.48, top_avail * 0.66)
           G.jokers.T.x = play_left - 0.05
           G.jokers.T.y = 0
 
           if G.consumeables and G.consumeables.T then
             local base_cons_w = 2.3 * G.CARD_W
+            G.consumeables.T.h = area_h
             G.consumeables.T.w = math.min(base_cons_w + extra_w * 0.23, math.max(base_cons_w, top_avail - G.jokers.T.w - 0.25))
             G.consumeables.T.x = G.jokers.T.x + G.jokers.T.w + 0.25
             G.consumeables.T.y = 0
@@ -2031,9 +2210,10 @@ do
         if G.buttons and G.buttons.alignment and G.buttons.alignment.offset then
           G.buttons.alignment.type = 'bm'
           G.buttons.alignment.offset.x = 0
-          G.buttons.alignment.offset.y = 0.68
+          G.buttons.alignment.offset.y = 0.44
           G.buttons.alignment.prev_type = nil
         end
+        sync_buttons_visibility()
         for _, area in ipairs({ G.hand, G.play, G.jokers, G.consumeables, G.deck, G.discard }) do
           safe_call(area, 'hard_set_VT')
           safe_call(area, 'align_cards')
@@ -2050,6 +2230,8 @@ do
       -- Square/foldable inner screens typically place cameras on the top edge, not left bezel
       local eff_hud_shift = is_square_or_portrait and 0 or hud_safe_shift
       local eff_right_shift = is_square_or_portrait and 0 or right_safe_shift
+      local vis_right = (G.ROOM and G.ROOM.T) and (vis_w - G.ROOM.T.x) or G.TILE_W
+      local right_bound = math.min(G.TILE_W - 0.40, vis_right - 0.30) - eff_right_shift
 
       if G.STAGE == G.STAGES.RUN then
         if G.HUD and G.HUD.alignment and G.HUD.alignment.offset then
@@ -2061,23 +2243,23 @@ do
 
         local play_left = 4.86 + eff_hud_shift
         if G.deck and G.deck.T then
+          G.deck.T.h = area_h
           if mobile_mode then
-            G.deck.T.h = 1.12 * G.CARD_H
-            G.deck.T.x = G.TILE_W - G.deck.T.w - 0.5 - eff_right_shift
-            G.deck.T.y = G.TILE_H - G.deck.T.h - 0.30
+            G.deck.T.x = right_bound - G.deck.T.w
+            G.deck.T.y = G.TILE_H - G.deck.T.h - 0.42
           else
-            G.deck.T.h = 0.95 * G.CARD_H
             G.deck.T.x = G.TILE_W - G.deck.T.w - 0.5
             G.deck.T.y = G.TILE_H - G.deck.T.h
           end
         end
 
         if G.hand and G.hand.T then
-          local deck_x = (G.deck and G.deck.T and G.deck.T.x) or (G.TILE_W - 2.6 - eff_right_shift)
+          local deck_x = (G.deck and G.deck.T and G.deck.T.x) or (right_bound - 2.25)
           local avail_w = math.max(4.5 * G.CARD_W, deck_x - 0.35 - play_left)
+          G.hand.T.h = hand_h
           G.hand.T.w = math.min(6 * G.CARD_W, avail_w)
           G.hand.T.x = play_left + math.max(0, (avail_w - G.hand.T.w) * 0.5)
-          G.hand.T.y = G.TILE_H - G.hand.T.h - (mobile_mode and 1.84 or 0)
+          G.hand.T.y = get_hand_desired_y(mobile_mode)
         end
         if G.play and G.play.T and G.hand and G.hand.T then
           G.play.T.w = math.min(5.3 * G.CARD_W, G.hand.T.w)
@@ -2085,17 +2267,19 @@ do
           G.play.T.y = G.hand.T.y - 3.6
         end
         if G.jokers and G.jokers.T and G.hand and G.hand.T then
-          local top_right = G.TILE_W - 0.5 - eff_right_shift
+          local top_right = mobile_mode and right_bound or (G.TILE_W - 0.5 - eff_right_shift)
           local top_avail = math.max(10, top_right - play_left)
+          G.jokers.T.h = area_h
           G.jokers.T.w = math.min(4.9 * G.CARD_W, top_avail * 0.66)
           G.jokers.T.x = play_left
           -- Slightly lift top row on square foldable inner screens with extra vertical room
           G.jokers.T.y = (is_square_or_portrait and G.ROOM and G.ROOM.T.y > 1.5 and not is_tabletop_active()) and -0.35 or 0
         end
         if G.consumeables and G.consumeables.T and G.jokers and G.jokers.T then
-          local top_right = G.TILE_W - 0.5 - eff_right_shift
-          G.consumeables.T.w = math.min(2.3 * G.CARD_W, math.max(2.0 * G.CARD_W, top_right - (G.jokers.T.x + G.jokers.T.w) - 0.2))
-          G.consumeables.T.x = G.jokers.T.x + G.jokers.T.w + 0.2
+          local top_right = mobile_mode and right_bound or (G.TILE_W - 0.5 - eff_right_shift)
+          G.consumeables.T.h = area_h
+          G.consumeables.T.w = math.min(2.3 * G.CARD_W, math.max(1.85 * G.CARD_W, top_right - (G.jokers.T.x + G.jokers.T.w) - 0.20))
+          G.consumeables.T.x = G.jokers.T.x + G.jokers.T.w + 0.20
           G.consumeables.T.y = G.jokers.T.y
         end
         if G.discard and G.discard.T and G.jokers and G.jokers.T then
@@ -2105,9 +2289,10 @@ do
         if G.buttons and G.buttons.alignment and G.buttons.alignment.offset then
           G.buttons.alignment.type = 'bm'
           G.buttons.alignment.offset.x = 0
-          G.buttons.alignment.offset.y = mobile_mode and 0.68 or 0.3
+          G.buttons.alignment.offset.y = mobile_mode and 0.44 or 0.3
           G.buttons.alignment.prev_type = nil
         end
+        sync_buttons_visibility()
         for _, area in ipairs({ G.hand, G.play, G.jokers, G.consumeables, G.deck, G.discard }) do
           safe_call(area, 'hard_set_VT')
           safe_call(area, 'align_cards')
@@ -2120,8 +2305,18 @@ do
     end
 
     for area, prev in pairs(prev_dims) do
-      if area.T and (math.abs(area.T.w - prev.w) > 1e-4 or math.abs(area.T.h - prev.h) > 1e-4) then
+      local dim_changed = area.T and (math.abs(area.T.w - prev.w) > 1e-4 or math.abs(area.T.h - prev.h) > 1e-4)
+      local pos_changed = area.T and (math.abs(area.T.x - prev.x) > 1e-4 or math.abs(area.T.y - prev.y) > 1e-4)
+      if dim_changed or area.__mob_uibox_mode ~= mobile_mode then
+        area.__mob_uibox_mode = mobile_mode
         reset_area_uibox(area)
+      elseif pos_changed and area.children and area.children.area_uibox then
+        -- Force area_uibox to snap immediately to relocated CardArea (fixes G.deck count label drifting off-screen on fold/unfold!)
+        local ui = area.children.area_uibox
+        if ui.alignment then ui.alignment.prev_type = nil end
+        safe_call(ui, 'align_to_major')
+        safe_call(ui, 'recalculate')
+        safe_call(ui, 'hard_set_VT')
       end
     end
 
@@ -2150,7 +2345,7 @@ do
     local is_square_fold = is_mobile_mode() and ratio <= 1.25 and not is_tabletop_active()
 
     if ratio < G.window_prev.orig_ratio then
-      local fit_factor = is_square_fold and (22.5 / 21.15) or (mobile_narrow and (22.0 / 21.15) or 1)
+      local fit_factor = is_square_fold and (21.6 / 21.15) or (mobile_narrow and (22.0 / 21.15) or 1)
       G.TILESCALE = G.window_prev.orig_scale * fit_factor * w / G.window_prev.w
     else
       local fit_factor = mobile_wide and (12.9 / 12.55) or 1

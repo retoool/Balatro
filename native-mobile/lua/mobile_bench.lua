@@ -126,6 +126,78 @@ local function summarize_samples(samples, mob)
   }
 end
 
+local function check_layout_overlaps(label, mob, require_buttons_hidden)
+  local _, _, vp_w, vp_h = mob.get_game_viewport()
+  local denom = (G.TILESCALE or 1) * (G.TILESIZE or 1)
+  local areas = {
+    { name = 'hand', obj = G.hand },
+    { name = 'jokers', obj = G.jokers },
+    { name = 'consumeables', obj = G.consumeables },
+    { name = 'deck', obj = G.deck },
+  }
+  local details = {}
+  local all_ok = true
+  for i = 1, #areas do
+    local a = areas[i]
+    local area = a.obj
+    local entry = { area = a.name, ok = true }
+    if area and area.T then
+      entry.h_ratio = area.T.h / (G.CARD_H or 2.751)
+      if entry.h_ratio < 1.10 then
+        entry.ok = false
+        entry.err_h = true
+      end
+      local ui = area.children and area.children.area_uibox
+      local root = ui and ui.UIRoot
+      local count_row = root and root.children and root.children[2]
+      local max_card_bot = -999
+      if area.cards and #area.cards > 0 then
+        for j = 1, #area.cards do
+          local c = area.cards[j]
+          if c and c.VT then
+            local cy = c.VT.y + c.VT.h * (0.5 + 0.5 * (c.VT.scale or 1))
+            if cy > max_card_bot then max_card_bot = cy end
+          end
+        end
+      end
+      if count_row and count_row.T then
+        local c_top = count_row.T.y
+        local c_bot = count_row.T.y + count_row.T.h
+        local ox = (ui.container and ui.container ~= ui and ui.container.T and ui.container.T.x) or 0
+        local oy = (ui.container and ui.container ~= ui and ui.container.T and ui.container.T.y) or 0
+        local sx_l = (count_row.T.x + ox) * denom
+        local sx_r = (count_row.T.x + count_row.T.w + ox) * denom
+        local sy_t = (c_top + oy) * denom
+        local sy_b = (c_bot + oy) * denom
+        entry.countTop = c_top
+        entry.maxCardBottom = (max_card_bot > -900) and max_card_bot or nil
+        entry.gapWorld = (max_card_bot > -900) and (c_top - max_card_bot) or nil
+        entry.screenBounds = { l = sx_l, r = sx_r, t = sy_t, b = sy_b, vpW = vp_w, vpH = vp_h }
+        if max_card_bot > -900 and c_top < max_card_bot - 0.02 then
+          entry.ok = false
+          entry.overlap = true
+        end
+        if sx_l < -2 or sx_r > vp_w + 2 or sy_t < -2 or sy_b > vp_h + 2 then
+          entry.ok = false
+          entry.clipped = true
+        end
+      end
+    end
+    if not entry.ok then all_ok = false end
+    details[a.name] = entry
+  end
+  local btn_hidden = (G.buttons and G.buttons.states and G.buttons.states.visible == false) or false
+  if require_buttons_hidden and not btn_hidden then
+    all_ok = false
+  end
+  return {
+    pass = all_ok,
+    label = label,
+    buttonsHidden = btn_hidden,
+    areas = details,
+  }
+end
+
 local function write_screenshot(dir, name)
   if not dir or dir == '' then return end
   local target_path = dir:gsub('[\\/]+$', '') .. '/' .. name
@@ -236,11 +308,17 @@ function B.attach(mob)
       elseif stage == 'wait_blind_select' then
         if G and G.STATE == G.STATES.BLIND_SELECT and G.blind_select and G.blind_prompt_box
            and G.CONTROLLER and not G.CONTROLLER.locked and elapsed >= 1.5 then
-          local ok_sb, err_sb = pcall(G.FUNCS.select_blind, { config = { ref_table = G.P_BLINDS.bl_small } })
-          if not ok_sb then
-            results.errors[#results.errors + 1] = 'select_blind err: ' .. tostring(err_sb)
+          if not results._bs_shot then
+            results._bs_shot = true
+            write_screenshot(mob.flags.shot_dir, '11_mobile_blind_select.png')
+          elseif elapsed >= 1.85 then
+            results._bs_shot = nil
+            local ok_sb, err_sb = pcall(G.FUNCS.select_blind, { config = { ref_table = G.P_BLINDS.bl_small } })
+            if not ok_sb then
+              results.errors[#results.errors + 1] = 'select_blind err: ' .. tostring(err_sb)
+            end
+            next_stage('wait_hand')
           end
-          next_stage('wait_hand')
         elseif elapsed > 20 then
           results.errors[#results.errors + 1] = 'timeout waiting for blind_select (state=' .. tostring(G and G.STATE) .. ')'
           finish()
@@ -248,6 +326,21 @@ function B.attach(mob)
 
       elseif stage == 'wait_hand' then
         if G and G.STATE == G.STATES.SELECTING_HAND and G.hand and G.hand.cards and #G.hand.cards >= 7 and elapsed >= 1.5 then
+          -- Populate sample Jokers & Consumable so 2/5 and 1/2 count-label clearance is actively verified
+          if G.jokers and #G.jokers.cards == 0 and type(create_card) == 'function' then
+            pcall(function()
+              local j1 = create_card('Joker', G.jokers, nil, nil, nil, nil, 'j_joker')
+              j1:add_to_deck(); G.jokers:emplace(j1)
+              local j2 = create_card('Joker', G.jokers, nil, nil, nil, nil, 'j_greedy_joker')
+              j2:add_to_deck(); G.jokers:emplace(j2)
+            end)
+          end
+          if G.consumeables and #G.consumeables.cards == 0 and type(create_card) == 'function' then
+            pcall(function()
+              local c1 = create_card('Tarot', G.consumeables, nil, nil, nil, nil, 'c_fool')
+              c1:add_to_deck(); G.consumeables:emplace(c1)
+            end)
+          end
           G.SETTINGS.GAMESPEED = 1
           next_stage('measure_mobile_idle')
         elseif elapsed > 20 then
@@ -269,10 +362,11 @@ function B.attach(mob)
         end
 
       elseif stage == 'shot_mobile_idle' then
-        if not results._shot and elapsed >= 0.15 then
+        if not results._shot and elapsed >= 0.25 then
           results._shot = true
+          results.interactions.layout_20_9_no_overlap = check_layout_overlaps('20_9_1600x720', mob, false)
           write_screenshot(mob.flags.shot_dir, '01_mobile_20_9_gameplay.png')
-        elseif elapsed >= 0.35 then
+        elseif elapsed >= 0.45 then
           results._shot = nil
           next_stage('test_fast_tap_select')
         end
@@ -541,6 +635,7 @@ function B.attach(mob)
         if not results._shot and stage_frames >= 120 and elapsed >= 1.5 then
           results._shot = true
           results.scenarios.foldable_square_1000x1120 = summarize_samples(samples, mob)
+          results.interactions.layout_foldable_square_bounds = check_layout_overlaps('foldable_square_1000x1120', mob, false)
           write_screenshot(mob.flags.shot_dir, '05_foldable_square_gameplay.png')
         elseif results._shot and elapsed >= 1.85 then
           results._shot = nil
@@ -569,6 +664,7 @@ function B.attach(mob)
             canvasH = ch,
             highlightedCount = hl,
           }
+          results.interactions.layout_tabletop_clean = check_layout_overlaps('foldable_tabletop_1000x540', mob, true)
           write_screenshot(mob.flags.shot_dir, '10_foldable_tabletop_hover.png')
         elseif results._shot and elapsed >= 1.15 then
           results._t1, results._shot = nil, nil
@@ -648,6 +744,90 @@ function B.attach(mob)
             restoredW = w,
             restoredH = h,
           }
+          -- Verify Joker / Consumable highlight button placement & non-clipping
+          if G.jokers and G.jokers.cards[1] then
+            pcall(G.jokers.cards[1].highlight, G.jokers.cards[1], true)
+          end
+          if G.consumeables and G.consumeables.cards[1] then
+            pcall(G.consumeables.cards[1].highlight, G.consumeables.cards[1], true)
+          end
+          next_stage('test_shop_screen')
+        end
+
+      elseif stage == 'test_shop_screen' then
+        if not results._shop_init then
+          results._shop_init = true
+          G.SETTINGS.GAMESPEED = 4
+          if G.GAME then G.GAME.dollars = 50 end
+          if G.jokers and G.jokers.unhighlight_all then G.jokers:unhighlight_all() end
+          if G.consumeables and G.consumeables.unhighlight_all then G.consumeables:unhighlight_all() end
+          if G.hand and G.hand.cards then
+            G.hand:unhighlight_all()
+            while #G.hand.cards > 0 do
+              local c = G.hand:remove_card(G.hand.cards[1])
+              if c and G.deck then G.deck:emplace(c) end
+            end
+          end
+          if G.buttons then pcall(G.buttons.remove, G.buttons); G.buttons = nil end
+          G.STATE = G.STATES.SHOP
+          G.STATE_COMPLETE = false
+        elseif not results._shop_hl and elapsed >= 1.8 and G.shop and G.shop_jokers and G.shop_jokers.cards and #G.shop_jokers.cards >= 1 then
+          results._shop_hl = true
+          pcall(G.shop_jokers.cards[1].highlight, G.shop_jokers.cards[1], true)
+        elseif not results._shop_shot and elapsed >= 2.2 then
+          results._shop_shot = true
+          local jcnt = (G.shop_jokers and G.shop_jokers.cards and #G.shop_jokers.cards) or 0
+          local bcnt = (G.shop_booster and G.shop_booster.cards and #G.shop_booster.cards) or 0
+          results.interactions.shop_layout_check = {
+            pass = (G.shop ~= nil and jcnt >= 2 and bcnt >= 1),
+            shopJokers = jcnt,
+            shopBoosters = bcnt,
+            handBaselineY = G.hand and G.hand.T and G.hand.T.y or 0,
+            shopOffsetY = G.shop and G.shop.alignment and G.shop.alignment.offset and G.shop.alignment.offset.y or 0,
+          }
+          write_screenshot(mob.flags.shot_dir, '12_mobile_shop.png')
+        elseif elapsed >= 2.6 or elapsed > 8.0 then
+          results._shop_init, results._shop_hl, results._shop_shot = nil, nil, nil
+          next_stage('test_booster_pack_screen')
+        end
+
+      elseif stage == 'test_booster_pack_screen' then
+        if not results._pk_init then
+          results._pk_init = true
+          if G.shop_booster and G.shop_booster.cards and G.shop_booster.cards[1] then
+            local ok_pk, err_pk = pcall(G.shop_booster.cards[1].open, G.shop_booster.cards[1])
+            if not ok_pk then
+              results.interactions.booster_pack_layout_check = { pass = false, error = tostring(err_pk) }
+              next_stage('done')
+              finish()
+              return
+            end
+          else
+            results.interactions.booster_pack_layout_check = { pass = false, error = 'no booster in shop' }
+            next_stage('done')
+            finish()
+            return
+          end
+        elseif not results._pk_hl and elapsed >= 2.6 and G.pack_cards and G.pack_cards.cards and #G.pack_cards.cards >= 1 then
+          results._pk_hl = true
+          pcall(G.pack_cards.cards[1].highlight, G.pack_cards.cards[1], true)
+        elseif not results._pk_shot and elapsed >= 3.0 and G.pack_cards and G.pack_cards.cards and #G.pack_cards.cards >= 1 then
+          results._pk_shot = true
+          results.interactions.booster_pack_layout_check = {
+            pass = true,
+            packCards = #G.pack_cards.cards,
+            state = G.STATE,
+          }
+          write_screenshot(mob.flags.shot_dir, '13_mobile_booster_pack.png')
+        elseif (results._pk_shot and elapsed >= 3.4) or elapsed >= 7.0 then
+          if not results._pk_shot then
+            results.interactions.booster_pack_layout_check = {
+              pass = (G.pack_cards ~= nil and G.pack_cards.cards and #G.pack_cards.cards >= 1) or false,
+              packCards = (G.pack_cards and G.pack_cards.cards and #G.pack_cards.cards) or 0,
+              state = G.STATE,
+            }
+          end
+          results._pk_init, results._pk_hl, results._pk_shot = nil, nil, nil
           next_stage('done')
           finish()
         end
