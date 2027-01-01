@@ -329,6 +329,7 @@ function B.attach(mob)
           results._lpX, results._lpY = x3, y3
           if x3 then
             local denom = (G.TILESCALE or 1) * (G.TILESIZE or 1)
+            if love.mouse and love.mouse.setPosition then pcall(love.mouse.setPosition, x3, y3) end
             G.CURSOR.T.x, G.CURSOR.T.y = x3 / denom, y3 / denom
             G.CONTROLLER.cursor_position.x, G.CONTROLLER.cursor_position.y = x3, y3
             pcall(G.CONTROLLER.get_cursor_collision, G.CONTROLLER, G.CURSOR.T)
@@ -390,7 +391,7 @@ function B.attach(mob)
           local pb = G.buttons and G.buttons.get_UIE_by_ID and G.buttons:get_UIE_by_ID('play_button')
           local px, py = uie_screen_center(pb)
           if px then fast_tap(px, py, true) end
-        elseif elapsed >= 4.2 and G.STATE == G.STATES.SELECTING_HAND then
+        elseif (elapsed >= 4.2 and G.STATE == G.STATES.SELECTING_HAND) or elapsed >= 8.0 then
           results._t1, results._t2 = nil, nil
           local after = G.GAME.current_round.hands_left
           results.interactions.play_hand_scoring = {
@@ -398,17 +399,133 @@ function B.attach(mob)
             handsBefore = hands_before_play,
             handsAfter = after,
           }
-          love.window.updateMode(1000, 1120, { resizable = true, vsync = 0, highdpi = true })
-          love.resize(love.graphics.getDimensions())
-          next_stage('warmup_foldable')
-        elseif elapsed >= 8.0 then
-          results._t1, results._t2 = nil, nil
-          local after = G.GAME.current_round.hands_left
-          results.interactions.play_hand_scoring = {
-            pass = (hands_before_play ~= nil and after < hands_before_play),
-            handsBefore = hands_before_play,
-            handsAfter = after,
+          next_stage('test_settings_mobile_tab')
+        end
+
+      elseif stage == 'test_settings_mobile_tab' then
+        if not results._t1 and elapsed >= 0.15 then
+          results._t1 = true
+          if G.FUNCS and G.FUNCS.settings then
+            G.FUNCS.settings()
+          end
+        elseif not results._t2 and elapsed >= 0.55 then
+          results._t2 = true
+          local tab_btn = G.OVERLAY_MENU and G.OVERLAY_MENU.get_UIE_by_ID and (G.OVERLAY_MENU:get_UIE_by_ID('tab_but_移动') or G.OVERLAY_MENU:get_UIE_by_ID('tab_but_Mobile'))
+          if tab_btn and G.FUNCS and G.FUNCS.change_tab then
+            G.FUNCS.change_tab(tab_btn)
+          end
+        elseif not results._shot and elapsed >= 1.10 then
+          results._shot = true
+          local opened = (G.OVERLAY_MENU ~= nil)
+          -- Verify render cap cycle callback
+          local prev_cap = G.SETTINGS.mobile_render_cap
+          if G.FUNCS and G.FUNCS.mob_change_render_cap then
+            G.FUNCS.mob_change_render_cap({ to_key = 1 })
+          end
+          local changed_to_720 = (G.SETTINGS.mobile_render_cap == 720)
+          -- Restore back to 0 (or previous) for clean screenshots
+          if G.FUNCS and G.FUNCS.mob_change_render_cap then
+            local key = (prev_cap == 720 and 1) or (prev_cap == 960 and 2) or 3
+            G.FUNCS.mob_change_render_cap({ to_key = key })
+          end
+          results.interactions.mobile_settings_tab = {
+            pass = (opened and changed_to_720),
+            overlayOpen = opened,
+            renderCapChangedTo720 = changed_to_720,
           }
+          write_screenshot(mob.flags.shot_dir, '07_mobile_settings_tab.png')
+        elseif not results._t3 and elapsed >= 1.40 then
+          results._t3 = true
+          if G.FUNCS and G.FUNCS.exit_overlay_menu then
+            G.FUNCS.exit_overlay_menu()
+          end
+        elseif elapsed >= 1.80 then
+          results._t1, results._t2, results._t3, results._shot = nil, nil, nil, nil
+          next_stage('test_sell_guard')
+        end
+
+      elseif stage == 'test_sell_guard' then
+        if elapsed >= 0.2 then
+          local blocks_before = mob.stats.sell_guard_blocks or 0
+          local dummy_called = false
+          local dummy_card = { sell_card = function() dummy_called = true end }
+          G.FUNCS.sell_card({ config = { ref_table = dummy_card } })
+          local blocks_after = mob.stats.sell_guard_blocks or 0
+          results.interactions.sell_guard_first_tap_block = {
+            pass = (blocks_after == blocks_before + 1 and not dummy_called),
+            blockedCount = blocks_after,
+            soldOnFirstTap = dummy_called,
+          }
+          next_stage('test_swipe_discard')
+        end
+
+      elseif stage == 'test_swipe_discard' then
+        if not results._t1 and elapsed >= 0.15 then
+          results._t1 = true
+          results._discards_before = G.GAME.current_round.discards_left
+          local x1, y1 = obj_screen_center(G.hand.cards[1])
+          if x1 then fast_tap(x1, y1, true) end
+        elseif not results._t2 and elapsed >= 0.55 then
+          results._t2 = true
+          love.mousepressed(800, 460, 1, true)
+          love.mousemoved(800, 610, 0, 150, true)
+        elseif not results._shot and elapsed >= 0.75 then
+          results._shot = true
+          write_screenshot(mob.flags.shot_dir, '08_mobile_swipe_discard_pill.png')
+        elseif not results._t3 and elapsed >= 1.00 then
+          results._t3 = true
+          love.mousereleased(800, 610, 1, true)
+        elseif (elapsed >= 3.2 and G.STATE == G.STATES.SELECTING_HAND and G.hand and #G.hand.cards >= 7) or elapsed >= 6.0 then
+          local after = G.GAME.current_round.discards_left
+          results.interactions.swipe_down_discard = {
+            pass = (results._discards_before ~= nil and after < results._discards_before and mob.stats.swipe_discard_count >= 1),
+            discardsBefore = results._discards_before,
+            discardsAfter = after,
+            swipeDiscardEvents = mob.stats.swipe_discard_count,
+          }
+          results._t1, results._t2, results._t3, results._shot, results._discards_before = nil, nil, nil, nil, nil
+          next_stage('test_swipe_play')
+        end
+
+      elseif stage == 'test_swipe_play' then
+        if not results._t1 and elapsed >= 0.15 then
+          results._t1 = true
+          results._hands_before = G.GAME.current_round.hands_left
+          local x1, y1 = obj_screen_center(G.hand.cards[1])
+          if x1 then fast_tap(x1, y1, true) end
+        elseif not results._t2 and elapsed >= 0.55 then
+          results._t2 = true
+          love.mousepressed(800, 560, 1, true)
+          love.mousemoved(800, 400, 0, -160, true)
+        elseif not results._shot and elapsed >= 0.75 then
+          results._shot = true
+          write_screenshot(mob.flags.shot_dir, '09_mobile_swipe_play_pill.png')
+        elseif not results._t3 and elapsed >= 1.00 then
+          results._t3 = true
+          love.mousereleased(800, 400, 1, true)
+        elseif (elapsed >= 4.2 and G.STATE == G.STATES.SELECTING_HAND) or elapsed >= 8.0 then
+          local after = G.GAME.current_round.hands_left
+          results.interactions.swipe_up_play = {
+            pass = (results._hands_before ~= nil and after < results._hands_before and mob.stats.swipe_play_count >= 1),
+            handsBefore = results._hands_before,
+            handsAfter = after,
+            swipePlayEvents = mob.stats.swipe_play_count,
+          }
+          results._t1, results._t2, results._t3, results._shot, results._hands_before = nil, nil, nil, nil, nil
+          G.SETTINGS.GRAPHICS.crt = 0
+          G.SETTINGS.GRAPHICS.bloom = 1
+          next_stage('warmup_crt_off')
+        end
+
+      elseif stage == 'warmup_crt_off' then
+        if stage_frames >= 45 and elapsed >= 0.5 then
+          next_stage('measure_crt_off')
+        end
+
+      elseif stage == 'measure_crt_off' then
+        if stage_frames >= 180 and elapsed >= 1.5 then
+          results.scenarios.mobile_1600x720_crt_off = summarize_samples(samples, mob)
+          G.SETTINGS.GRAPHICS.crt = 70
           love.window.updateMode(1000, 1120, { resizable = true, vsync = 0, highdpi = true })
           love.resize(love.graphics.getDimensions())
           next_stage('warmup_foldable')

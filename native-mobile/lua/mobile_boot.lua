@@ -69,6 +69,9 @@ M.stats = {
   two_finger_count = 0,
   long_press_count = 0,
   back_count = 0,
+  swipe_play_count = 0,
+  swipe_discard_count = 0,
+  sell_guard_blocks = 0,
 }
 
 local function safe_call(obj, method, ...)
@@ -104,6 +107,13 @@ local toast_until = 0
 local perf_hud_on = flags.perf_hud
 local overlay_font = nil
 local hud_font = nil
+local swipe_state = { active = false, sx = 0, sy = 0, cx = 0, cy = 0, t0 = 0, dir = nil, ready = false }
+local pending_sell = { card = nil, time = -10 }
+
+local function set_perf_hud(v)
+  perf_hud_on = not not v
+  if G and G.SETTINGS then G.SETTINGS.mobile_perf_hud = perf_hud_on end
+end
 
 local function get_overlay_font()
   if overlay_font then return overlay_font end
@@ -160,7 +170,67 @@ local function draw_native_overlays()
     love.graphics.pop()
   end
 
-  -- Double-back toast banner
+  -- Swipe-to-Play / Swipe-to-Discard floating pill with vector arrow
+  if swipe_state.active and swipe_state.dir then
+    local f = get_overlay_font()
+    local prev_f = love.graphics.getFont()
+    local is_play = (swipe_state.dir == 'play')
+    local lang = (G and G.SETTINGS and G.SETTINGS.language) or 'zh_CN'
+    local is_zh = (lang == 'zh_CN' or lang == 'zh_TW')
+    local label = is_play
+      and (is_zh and '上滑出牌' or 'Swipe Up: Play')
+      or  (is_zh and '下滑弃牌' or 'Swipe Down: Discard')
+    local ready = swipe_state.ready
+    local dy = math.abs(swipe_state.cy - swipe_state.sy)
+    local progress = math.min(1, dy / 95)
+
+    love.graphics.push()
+    love.graphics.origin()
+    love.graphics.setShader()
+    love.graphics.setFont(f)
+    local tw = f:getWidth(label)
+    local th = f:getHeight()
+    local arrow_w = 18
+    local gap = 10
+    local pad_x, pad_y = 22, 11
+    local bw = pad_x * 2 + arrow_w + gap + tw
+    local bh = th + pad_y * 2
+    local bx = (w - bw) * 0.5
+    local shift_y = is_play and (-14 * progress) or (14 * progress)
+    local by = h * 0.42 - bh * 0.5 + shift_y
+    local alpha = 0.55 + 0.40 * progress
+
+    -- Outer pill glow when threshold is reached
+    if ready then
+      love.graphics.setColor(1, 1, 1, 0.35)
+      love.graphics.rectangle('fill', bx - 3, by - 3, bw + 6, bh + 6, bh * 0.5 + 3, bh * 0.5 + 3)
+    end
+    if is_play then
+      love.graphics.setColor(0.08, 0.48, 0.96, alpha)
+    else
+      love.graphics.setColor(0.92, 0.25, 0.24, alpha)
+    end
+    love.graphics.rectangle('fill', bx, by, bw, bh, bh * 0.5, bh * 0.5)
+    love.graphics.setColor(1, 1, 1, ready and 0.98 or 0.72)
+    love.graphics.setLineWidth(ready and 2.5 or 1.5)
+    love.graphics.rectangle('line', bx, by, bw, bh, bh * 0.5, bh * 0.5)
+
+    -- Vector triangle arrow (avoids missing Unicode arrow glyphs)
+    local ax = bx + pad_x + arrow_w * 0.5
+    local ay = by + bh * 0.5
+    love.graphics.setColor(1, 1, 1, ready and 1 or 0.85)
+    if is_play then
+      love.graphics.polygon('fill', ax, ay - 8, ax - 8, ay + 6, ax + 8, ay + 6)
+    else
+      love.graphics.polygon('fill', ax, ay + 8, ax - 8, ay - 6, ax + 8, ay - 6)
+    end
+    love.graphics.print(label, bx + pad_x + arrow_w + gap, by + pad_y)
+    love.graphics.setColor(1, 1, 1, 1)
+    love.graphics.setFont(prev_f)
+    love.graphics.pop()
+  end
+
+  -- Double-back / confirmation toast banner
   if toast_text and now < toast_until then
     local f = get_overlay_font()
     local prev_f = love.graphics.getFont()
@@ -173,7 +243,8 @@ local function draw_native_overlays()
     local pad_x, pad_y = 20, 10
     local bw, bh = tw + pad_x * 2, th + pad_y * 2
     local bx = (w - bw) * 0.5
-    local by = h - bh - math.max(28, M.stats.safe_bottom + 24)
+    -- Position near upper-center so toasts never overlap hand cards or bottom Play/Discard buttons
+    local by = math.max(24, math.max(M.stats.safe_top + 20, h * 0.14))
     local alpha = math.min(1, (toast_until - now) * 3)
     love.graphics.setColor(0.08, 0.1, 0.12, 0.86 * alpha)
     love.graphics.rectangle('fill', bx, by, bw, bh, 10, 10)
@@ -268,10 +339,15 @@ if G then
     G.MIN_CLICK_DIST = 1.8
     G.COLLISION_BUFFER = 0.14
     G.HIGHLIGHT_H = 0.28 * (G.CARD_H or 2.751)
-    G.FPS_CAP = flags.fps_cap or (flags.bench and 1000 or 60)
+    G.FPS_CAP = flags.fps_cap or (flags.bench and 1000 or (G.SETTINGS.mobile_fps_cap or 60))
     G.SETTINGS.GRAPHICS.texture_scaling = 2
-    G.SETTINGS.mobile_haptics = true
-    G.SETTINGS.mobile_render_cap = IS_ANDROID and 960 or 0
+    if G.SETTINGS.mobile_fps_cap == nil then G.SETTINGS.mobile_fps_cap = 60 end
+    if G.SETTINGS.mobile_haptics == nil then G.SETTINGS.mobile_haptics = true end
+    if G.SETTINGS.mobile_swipe_actions == nil then G.SETTINGS.mobile_swipe_actions = true end
+    if G.SETTINGS.mobile_confirm_sell == nil then G.SETTINGS.mobile_confirm_sell = true end
+    if G.SETTINGS.mobile_perf_hud == nil then G.SETTINGS.mobile_perf_hud = flags.perf_hud or false end
+    if G.SETTINGS.mobile_render_cap == nil then G.SETTINGS.mobile_render_cap = IS_ANDROID and 960 or 0 end
+    perf_hud_on = flags.perf_hud or (G.SETTINGS.mobile_perf_hud == true)
     if flags.bench then
       G.SETTINGS.skip_splash = 'Yes'
       G.SETTINGS.tutorial_complete = true
@@ -302,9 +378,13 @@ if Game and type(Game.set_globals) == 'function' then
       self.F_MOBILE_UI = true
       self.SETTINGS.language = detect_first_run_lang()
       self.SETTINGS.GRAPHICS.texture_scaling = 2
-      self.SETTINGS.mobile_haptics = true
-      self.SETTINGS.mobile_render_cap = IS_ANDROID and 960 or 0
-      self.FPS_CAP = flags.fps_cap or (flags.bench and 1000 or 60)
+      if self.SETTINGS.mobile_fps_cap == nil then self.SETTINGS.mobile_fps_cap = 60 end
+      if self.SETTINGS.mobile_haptics == nil then self.SETTINGS.mobile_haptics = true end
+      if self.SETTINGS.mobile_swipe_actions == nil then self.SETTINGS.mobile_swipe_actions = true end
+      if self.SETTINGS.mobile_confirm_sell == nil then self.SETTINGS.mobile_confirm_sell = true end
+      if self.SETTINGS.mobile_perf_hud == nil then self.SETTINGS.mobile_perf_hud = flags.perf_hud or false end
+      if self.SETTINGS.mobile_render_cap == nil then self.SETTINGS.mobile_render_cap = IS_ANDROID and 960 or 0 end
+      self.FPS_CAP = flags.fps_cap or (flags.bench and 1000 or (self.SETTINGS.mobile_fps_cap or 60))
     end
     return ret
   end
@@ -672,6 +752,143 @@ do
         end
       end
     end
+
+    -- Accidental-sell 2-tap protection on mobile
+    if type(G.FUNCS.sell_card) == 'function' then
+      local raw_sell_card = G.FUNCS.sell_card
+      G.FUNCS.sell_card = function(e)
+        if is_mobile_mode() and G.SETTINGS and G.SETTINGS.mobile_confirm_sell ~= false then
+          local card = e and e.config and e.config.ref_table
+          local now = (love.timer and love.timer.getTime()) or 0
+          if pending_sell.card ~= card or (now - pending_sell.time) > 2.5 then
+            pending_sell.card = card
+            pending_sell.time = now
+            M.stats.sell_guard_blocks = M.stats.sell_guard_blocks + 1
+            local lang = (G.SETTINGS and G.SETTINGS.language) or 'zh_CN'
+            local msg = (lang == 'zh_CN' or lang == 'zh_TW') and '再次点击确认出售' or 'Tap Sell again to confirm'
+            M.show_toast(msg, 2.2)
+            M.haptic(0.014)
+            return
+          end
+          pending_sell.card = nil
+          pending_sell.time = -10
+        end
+        M.haptic(0.020)
+        return raw_sell_card(e)
+      end
+    end
+
+    -- Mobile Settings tab callbacks
+    G.FUNCS.mob_change_fps_cap = function(args)
+      local map = { 60, 90, 120 }
+      local cap = map[args and args.to_key or 1] or 60
+      G.SETTINGS.mobile_fps_cap = cap
+      if not flags.fps_cap and not flags.bench then G.FPS_CAP = cap end
+      M.haptic(0.010)
+      if G.save_settings then pcall(G.save_settings, G) end
+    end
+
+    G.FUNCS.mob_change_render_cap = function(args)
+      local map = { 720, 960, 0 }
+      local cap = map[args and args.to_key or 2]
+      if cap == nil then cap = 960 end
+      G.SETTINGS.mobile_render_cap = cap
+      M.haptic(0.010)
+      love.resize(love.graphics.getDimensions())
+      if G.save_settings then pcall(G.save_settings, G) end
+    end
+
+    G.FUNCS.mob_toggle_haptics = function(val)
+      if val then M.haptic(0.016) end
+      if G.save_settings then pcall(G.save_settings, G) end
+    end
+
+    G.FUNCS.mob_toggle_perf_hud = function(val)
+      set_perf_hud(val)
+      if G.save_settings then pcall(G.save_settings, G) end
+    end
+  end
+
+  -- Add dedicated 「移动 / Mobile」 tab inside Balatro's native Settings modal
+  if type(create_UIBox_settings) == 'function' and G and G.UIDEF and type(G.UIDEF.settings_tab) == 'function' then
+    local raw_settings_tab = G.UIDEF.settings_tab
+    G.UIDEF.settings_tab = function(tab)
+      if tab == 'Mobile' then
+        local lang = (G.SETTINGS and G.SETTINGS.language) or 'zh_CN'
+        local is_zh = (lang == 'zh_CN' or lang == 'zh_TW')
+        local fps_val = G.SETTINGS.mobile_fps_cap or 60
+        local fps_idx = (fps_val == 120 and 3) or (fps_val == 90 and 2) or 1
+        local rcap_val = G.SETTINGS.mobile_render_cap
+        if rcap_val == nil then rcap_val = IS_ANDROID and 960 or 0 end
+        local rcap_idx = (rcap_val == 720 and 1) or (rcap_val == 0 and 3) or 2
+        local quality_opts = is_zh and { '低 720P', '均衡 960P', '高清' } or { '720P', '960P', 'Native' }
+
+        return {
+          n = G.UIT.ROOT,
+          config = { align = 'cm', padding = 0.05, colour = G.C.CLEAR },
+          nodes = {
+            create_option_cycle({
+              w = 4.2, scale = 0.8,
+              label = is_zh and 'FPS 上限' or 'FPS Cap',
+              options = { '60 FPS', '90 FPS', '120 FPS' },
+              opt_callback = 'mob_change_fps_cap',
+              current_option = fps_idx,
+            }),
+            create_option_cycle({
+              w = 4.2, scale = 0.8,
+              label = is_zh and '画质模式' or 'Render Quality',
+              options = quality_opts,
+              opt_callback = 'mob_change_render_cap',
+              current_option = rcap_idx,
+            }),
+            create_toggle({
+              label = is_zh and '滑动出牌/弃牌' or 'Swipe Play / Discard',
+              ref_table = G.SETTINGS,
+              ref_value = 'mobile_swipe_actions',
+            }),
+            create_toggle({
+              label = is_zh and '出售保护' or 'Confirm Sell',
+              ref_table = G.SETTINGS,
+              ref_value = 'mobile_confirm_sell',
+            }),
+            create_toggle({
+              label = is_zh and '触觉震动' or 'Haptics',
+              ref_table = G.SETTINGS,
+              ref_value = 'mobile_haptics',
+              callback = G.FUNCS.mob_toggle_haptics,
+            }),
+            create_toggle({
+              label = is_zh and '显示性能信息' or 'Performance HUD',
+              ref_table = G.SETTINGS,
+              ref_value = 'mobile_perf_hud',
+              callback = G.FUNCS.mob_toggle_perf_hud,
+            }),
+          },
+        }
+      end
+      return raw_settings_tab(tab)
+    end
+
+    local raw_create_settings = create_UIBox_settings
+    create_UIBox_settings = function(...)
+      if not is_mobile_mode() then
+        return raw_create_settings(...)
+      end
+      local lang = (G.SETTINGS and G.SETTINGS.language) or 'zh_CN'
+      local is_zh = (lang == 'zh_CN' or lang == 'zh_TW')
+      local tabs = {
+        { label = localize('b_set_game'), chosen = true, tab_definition_function = G.UIDEF.settings_tab, tab_definition_function_args = 'Game' },
+        { label = localize('b_set_graphics'), tab_definition_function = G.UIDEF.settings_tab, tab_definition_function_args = 'Graphics' },
+        { label = localize('b_set_audio'), tab_definition_function = G.UIDEF.settings_tab, tab_definition_function_args = 'Audio' },
+        { label = is_zh and '移动' or 'Mobile', tab_definition_function = G.UIDEF.settings_tab, tab_definition_function_args = 'Mobile' },
+      }
+      return create_UIBox_generic_options({
+        back_func = 'options',
+        contents = {
+          create_tabs({ tabs = tabs, tab_h = 7.05, tab_alignment = 'tm', snap_to_nav = true }),
+        },
+      })
+    end
   end
 
   local function point_in_box(px, py, obj, pad)
@@ -688,11 +905,43 @@ do
     return wx >= b.x - p and wx <= b.x + b.w + p and wy >= b.y - p and wy <= b.y + b.h + p
   end
 
+  local function find_card_at(px, py)
+    if not G or not px or not py then return nil end
+    -- Use explicit numeric loop: G.pack_cards/shop_* are nil outside shop/packs, so ipairs() stops at index 1!
+    local areas = { G.pack_cards, G.shop_jokers, G.shop_vouchers, G.shop_booster, G.consumeables, G.jokers, G.hand }
+    for a = 1, 7 do
+      local area = areas[a]
+      if area and area.cards then
+        for i = #area.cards, 1, -1 do
+          local card = area.cards[i]
+          if card and not card.REMOVED and point_in_box(px, py, card, 0.08) then
+            return card
+          end
+        end
+      end
+    end
+    return nil
+  end
+  M._find_card_at = find_card_at
+
   if Controller and type(Controller.L_cursor_press) == 'function' then
     local raw_L_press = Controller.L_cursor_press
     function Controller:L_cursor_press(x, y)
       local px = x or (self.cursor_position and self.cursor_position.x)
       local py = y or (self.cursor_position and self.cursor_position.y)
+
+      -- Ensure explicit touch press coordinates are authoritative (never overwritten by stale love.mouse.getPosition())
+      if is_mobile_mode() and x and y and G and G.TILESCALE and G.TILESIZE then
+        local denom = G.TILESCALE * G.TILESIZE
+        if denom > 0 and G.CURSOR and G.CURSOR.T then
+          self.cursor_position.x = x
+          self.cursor_position.y = y
+          G.CURSOR.T.x = x / denom
+          G.CURSOR.T.y = y / denom
+          safe_call(self, 'get_cursor_collision', G.CURSOR.T)
+          safe_call(self, 'set_cursor_hover')
+        end
+      end
 
       -- Tap dimmed backdrop outside full deck modal to close immediately
       if is_mobile_mode() and G and G.VIEWING_DECK and G.OVERLAY_MENU and G.OVERLAY_MENU.UIRoot
@@ -2228,13 +2477,14 @@ do
     end
     lg.pop()
 
-    -- Final screen blit with flattened CRT post-processing & exact upscale
+    -- Final screen blit with flattened CRT post-processing (bypassed completely when CRT == 0 & bloom off)
     lg.setCanvas()
     lg.push()
     lg.origin()
     lg.setColor(G.C.WHITE)
     local crt = G.SHADERS and G.SHADERS['CRT']
-    if crt and (not G.recording_mode or G.video_control) then
+    local crt_active = crt and ((G.SETTINGS.GRAPHICS.crt or 0) > 0.01 or (G.SETTINGS.GRAPHICS.bloom or 1) > 1)
+    if crt_active and (not G.recording_mode or G.video_control) then
       G.ARGS.eased_cursor_pos = G.ARGS.eased_cursor_pos or {
         x = G.CURSOR.T.x, y = G.CURSOR.T.y,
         sx = G.CONTROLLER.cursor_position.x, sy = G.CONTROLLER.cursor_position.y,
@@ -2300,11 +2550,17 @@ do
       long_press.active = false
     elseif cnt >= 3 then
       -- 3-finger tap toggles the live native Perf HUD
-      perf_hud_on = not perf_hud_on
+      set_perf_hud(not perf_hud_on)
       two_finger.active = false
       two_finger.triggered = true
       long_press.active = false
+      swipe_state.active = false
+      swipe_state.dir = nil
       M.haptic(0.014)
+    end
+    if cnt >= 2 then
+      swipe_state.active = false
+      swipe_state.dir = nil
     end
     if raw_touchpressed then return raw_touchpressed(id, x, y, dx, dy, pressure) end
   end
@@ -2344,20 +2600,112 @@ do
     if raw_touchreleased then return raw_touchreleased(id, x, y, dx, dy, pressure) end
   end
 
+  local function update_swipe(x, y)
+    if not swipe_state.active then return end
+    swipe_state.cx = x
+    swipe_state.cy = y
+    local dx = x - swipe_state.sx
+    local dy = y - swipe_state.sy
+    local adx, ady = math.abs(dx), math.abs(dy)
+    -- Preserve horizontal card drag-reordering
+    if adx > 55 and ady < adx * 1.2 then
+      swipe_state.active = false
+      swipe_state.dir = nil
+      swipe_state.ready = false
+      return
+    end
+    if ady >= 20 then
+      long_press.active = false
+    end
+    if ady >= 40 and ady >= adx * 1.5 then
+      local cr = G and G.GAME and G.GAME.current_round
+      if dy < 0 and cr and (cr.hands_left or 0) > 0 then
+        swipe_state.dir = 'play'
+        swipe_state.ready = (ady >= 95)
+      elseif dy > 0 and cr and (cr.discards_left or 0) > 0 then
+        swipe_state.dir = 'discard'
+        swipe_state.ready = (ady >= 95)
+      else
+        swipe_state.dir = nil
+        swipe_state.ready = false
+      end
+    else
+      swipe_state.dir = nil
+      swipe_state.ready = false
+    end
+  end
+
   local raw_mp = love.mousepressed
   function love.mousepressed(x, y, button, istouch)
     if button == 1 and is_mobile_mode() then
+      local now = (love.timer and love.timer.getTime()) or 0
       long_press.active = true
       long_press.triggered = false
       long_press.start_x = x
       long_press.start_y = y
-      long_press.start_time = (love.timer and love.timer.getTime()) or 0
+      long_press.start_time = now
+
+      local can_swipe = G and G.SETTINGS and G.SETTINGS.mobile_swipe_actions ~= false
+        and G.STATES and G.STATE == G.STATES.SELECTING_HAND
+        and not G.OVERLAY_MENU and not G.deck_preview
+        and G.hand and G.hand.highlighted and #G.hand.highlighted > 0
+      if can_swipe then
+        swipe_state.active = true
+        swipe_state.sx, swipe_state.sy = x, y
+        swipe_state.cx, swipe_state.cy = x, y
+        swipe_state.t0 = now
+        swipe_state.dir = nil
+        swipe_state.ready = false
+      else
+        swipe_state.active = false
+        swipe_state.dir = nil
+        swipe_state.ready = false
+      end
     end
     if raw_mp then return raw_mp(x, y, button, istouch) end
   end
 
+  local raw_mm = love.mousemoved
+  function love.mousemoved(x, y, dx, dy, istouch)
+    if swipe_state.active then
+      update_swipe(x, y)
+    end
+    if raw_mm then return raw_mm(x, y, dx, dy, istouch) end
+  end
+
   local raw_mr = love.mousereleased
   function love.mousereleased(x, y, button, istouch)
+    if button == 1 and swipe_state.active then
+      update_swipe(x, y)
+      local now = (love.timer and love.timer.getTime()) or 0
+      local dir = swipe_state.dir
+      local dx = x - swipe_state.sx
+      local dy = y - swipe_state.sy
+      local ready = swipe_state.ready and math.abs(dy) >= 95 and math.abs(dy) >= math.abs(dx) * 1.5 and (now - swipe_state.t0) <= 0.75
+      swipe_state.active = false
+      swipe_state.dir = nil
+      swipe_state.ready = false
+      if ready and dir then
+        long_press.active = false
+        long_press.triggered = false
+        if G and G.CONTROLLER then
+          G.CONTROLLER.L_cursor_queue = nil
+          G.CONTROLLER.is_cursor_down = false
+          G.CONTROLLER.dragging.target = nil
+          if G.CONTROLLER.cursor_down then G.CONTROLLER.cursor_down.target = nil end
+        end
+        if dir == 'play' and G.FUNCS and G.FUNCS.play_cards_from_highlighted then
+          M.stats.swipe_play_count = M.stats.swipe_play_count + 1
+          M.haptic(0.024)
+          G.FUNCS.play_cards_from_highlighted()
+        elseif dir == 'discard' and G.FUNCS and G.FUNCS.discard_cards_from_highlighted then
+          M.stats.swipe_discard_count = M.stats.swipe_discard_count + 1
+          M.haptic(0.024)
+          G.FUNCS.discard_cards_from_highlighted()
+        end
+        return
+      end
+    end
     if button == 1 and long_press.triggered then
       -- Suppress accidental card click/buy after a long-press inspect
       long_press.active = false
@@ -2377,7 +2725,7 @@ do
   local raw_kp = love.keypressed
   function love.keypressed(key, scancode, isrepeat)
     if key == 'f3' then
-      perf_hud_on = not perf_hud_on
+      set_perf_hud(not perf_hud_on)
       return
     elseif (key == 'acback' or (IS_ANDROID and key == 'escape')) and not isrepeat then
       handle_back_key()
@@ -2390,9 +2738,14 @@ do
   local raw_update = love.update
   function love.update(dt)
     local t0 = love.timer.getTime()
+    if raw_update then raw_update(dt) end
     if long_press.active and not long_press.triggered and is_mobile_mode() then
       if (t0 - long_press.start_time) >= 0.32 then
-        local target = G and G.CONTROLLER and (G.CONTROLLER.dragging.target or G.CONTROLLER.hovering.target)
+        local c = G and G.CONTROLLER
+        local target = c and ((c.dragging and c.dragging.target) or (c.cursor_down and c.cursor_down.target) or (c.hovering and c.hovering.target) or (c.cursor_hover and c.cursor_hover.target))
+        if (not target or getmetatable(target) ~= Card) and M._find_card_at then
+          target = M._find_card_at(long_press.start_x, long_press.start_y)
+        end
         if target and getmetatable(target) == Card then
           long_press.triggered = true
           M.stats.long_press_count = M.stats.long_press_count + 1
@@ -2404,7 +2757,6 @@ do
         end
       end
     end
-    if raw_update then raw_update(dt) end
     local upd_ms = (love.timer.getTime() - t0) * 1000
     M.stats.update_ms = M.stats.update_ms + (upd_ms - M.stats.update_ms) * 0.08
   end
@@ -2499,7 +2851,7 @@ function love.run()
     if M.on_bench_frame then M.on_bench_frame(dt) end
 
     run_time = math.min(love.timer.getTime() - run_time, 0.1)
-    local cap = flags.fps_cap or (G and G.FPS_CAP) or (IS_MOBILE_ENV and 60 or 500)
+    local cap = flags.fps_cap or (G and G.FPS_CAP) or (IS_MOBILE_ENV and ((G and G.SETTINGS and G.SETTINGS.mobile_fps_cap) or 60) or 500)
     if cap > 0 and run_time < 1.0 / cap then
       love.timer.sleep(1.0 / cap - run_time)
     end
