@@ -20,7 +20,7 @@ import org.love2d.android.GameActivity;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 import java.util.Locale;
 
 /**
@@ -168,8 +168,10 @@ public class BalatroActivity extends GameActivity {
         }
     }
 
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+
     private void writeFoldStateFiles(String payload) {
-        byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = payload.getBytes(UTF8);
         writeAtomically(new File(getFilesDir(), "save/BalatroMobile/fold_state.txt"), bytes);
         File ext = getExternalFilesDir(null);
         if (ext != null) {

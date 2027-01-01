@@ -71,19 +71,33 @@ gp = gp.replace(/^app\.name_byte_array\s*=.*$/m, '');
 fs.writeFileSync(gpPath, gp.trim() + '\n', 'utf8');
 console.log('==> Patched gradle.properties');
 
-// 5. Inject androidx.window:window-java dependency into app/build.gradle (idempotent, pure Java 17)
+// 5. Inject androidx.window:window-java + kotlin-bom into app/build.gradle (prevents kotlin-stdlib 1.6 vs 1.8 duplicate classes)
 const appGradlePath = path.join(LOVE_DIR, 'app', 'build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  if (!gradle.includes('compileOptions')) {
+    gradle = gradle.replace(
+      /android\s*\{/,
+      "android {\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_1_8\n        targetCompatibility JavaVersion.VERSION_1_8\n    }"
+    );
+  }
   if (!gradle.includes('androidx.window:window-java')) {
     gradle = gradle.replace(
       /dependencies\s*\{/,
-      "dependencies {\n    implementation 'androidx.window:window-java:1.2.0'"
+      "dependencies {\n    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')\n    implementation 'androidx.window:window-java:1.2.0'"
     );
     fs.writeFileSync(appGradlePath, gradle, 'utf8');
-    console.log('==> Injected androidx.window:window-java:1.2.0 into app/build.gradle');
+    console.log('==> Injected kotlin-bom:1.8.22 + androidx.window:window-java:1.2.0 + Java 8 compileOptions into app/build.gradle');
+  } else if (!gradle.includes('kotlin-bom')) {
+    gradle = gradle.replace(
+      /dependencies\s*\{/,
+      "dependencies {\n    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')"
+    );
+    fs.writeFileSync(appGradlePath, gradle, 'utf8');
+    console.log('==> Injected kotlin-bom:1.8.22 into app/build.gradle');
   } else {
-    console.log('==> androidx.window:window-java already present in app/build.gradle');
+    fs.writeFileSync(appGradlePath, gradle, 'utf8');
+    console.log('==> androidx.window:window-java + kotlin-bom already present in app/build.gradle');
   }
 }
 
