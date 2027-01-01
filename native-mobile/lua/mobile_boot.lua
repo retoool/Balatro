@@ -734,6 +734,24 @@ do
   end
 end
 
+local function ensure_tutorial_progress(settings)
+  if not settings then return end
+  if not settings.tutorial_complete then
+    if type(settings.tutorial_progress) ~= 'table' then
+      settings.tutorial_progress = {
+        forced_shop = { 'j_joker', 'c_empress' },
+        forced_voucher = 'v_grabber',
+        forced_tags = { 'tag_handy', 'tag_garbage' },
+        hold_parts = {},
+        completed_parts = {},
+      }
+    else
+      settings.tutorial_progress.hold_parts = settings.tutorial_progress.hold_parts or {}
+      settings.tutorial_progress.completed_parts = settings.tutorial_progress.completed_parts or {}
+    end
+  end
+end
+
 -- Disable desktop-only flags on mobile
 if G then
   if IS_MOBILE_ENV then
@@ -755,6 +773,7 @@ if G then
     G.SETTINGS.GRAPHICS.texture_scaling = 2
     if IS_MOBILE_ENV then
       G.SETTINGS.skip_splash = 'Yes'
+      ensure_tutorial_progress(G.SETTINGS)
     end
     if IS_ANDROID and not G.SETTINGS.mobile_crt_v2_migrated then
       G.SETTINGS.GRAPHICS.crt = 0
@@ -800,6 +819,7 @@ if Game and type(Game.set_globals) == 'function' then
       self.SETTINGS.language = detect_first_run_lang()
       self.SETTINGS.GRAPHICS.texture_scaling = 2
       self.SETTINGS.skip_splash = 'Yes'
+      ensure_tutorial_progress(self.SETTINGS)
       if IS_ANDROID and not self.SETTINGS.mobile_crt_v2_migrated then
         self.SETTINGS.GRAPHICS.crt = 0
         self.SETTINGS.GRAPHICS.bloom = 1
@@ -814,6 +834,14 @@ if Game and type(Game.set_globals) == 'function' then
       self.FPS_CAP = flags.fps_cap or (flags.bench and 1000 or (self.SETTINGS.mobile_fps_cap or 60))
     end
     return ret
+  end
+end
+
+if Game and type(Game.main_menu) == 'function' then
+  local raw_main_menu = Game.main_menu
+  function Game:main_menu(...)
+    ensure_tutorial_progress(self.SETTINGS)
+    return raw_main_menu(self, ...)
   end
 end
 
@@ -2591,6 +2619,7 @@ do
   if Game and type(Game.start_run) == 'function' then
     local raw_start_run = Game.start_run
     function Game:start_run(...)
+      ensure_tutorial_progress(self.SETTINGS)
       local ret = raw_start_run(self, ...)
       ATB_APPLY_MOBILE_LAYOUT()
       return ret
