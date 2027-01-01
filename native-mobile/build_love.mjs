@@ -143,7 +143,7 @@ function love.conf(t)
   t.window.minwidth = 100
   t.window.minheight = 100
   t.window.resizable = true
-  t.window.highdpi = true
+  t.window.highdpi = false
   t.window.vsync = 1
   t.modules.video = false
   t.modules.physics = false
@@ -196,12 +196,21 @@ function patchShader(name, src) {
       out = out.replace(/extern\s+float\s+vortex_amt;/, 'extern MY_HIGHP_OR_MEDIUMP float vortex_amt;');
     }
   }
-  // Mobile GPU bloom optimization: 3x3 (9-tap) instead of 7x7 (49-tap) -> 82% fewer texture fetches
+  // Mobile GPU CRT fixes: 3x3 bloom, no smoothstep arc cutoff under GL_ES, and no screen_scale vertex distortion
   if (name === 'CRT.fs') {
-    out = out.replace(
-      '#define BLOOM_AMT 3',
-      '#ifdef GL_ES\n#define BLOOM_AMT 1\n#else\n#define BLOOM_AMT 2\n#endif'
-    );
+    out = out
+      .replace(
+        '#define BLOOM_AMT 3',
+        '#ifdef GL_ES\n#define BLOOM_AMT 1\n#else\n#define BLOOM_AMT 2\n#endif'
+      )
+      .replace(
+        /MY_HIGHP_OR_MEDIUMP number mask = \(1\.0 - smoothstep\(1\.0-feather_fac,1\.0,abs\(tc\.x\) - BUFF\)\)\s*\*\s*\(1\.0 - smoothstep\(1\.0-feather_fac,1\.0,abs\(tc\.y\) - BUFF\)\);/,
+        '#ifdef GL_ES\n    MY_HIGHP_OR_MEDIUMP number mask = 1.0;\n#else\n    MY_HIGHP_OR_MEDIUMP number mask = (1.0 - smoothstep(1.0-feather_fac,1.0,abs(tc.x) - BUFF))\n                * (1.0 - smoothstep(1.0-feather_fac,1.0,abs(tc.y) - BUFF));\n#endif'
+      )
+      .replace(
+        /if \(hovering <= 0\.\)\{\s*return transform_projection \* vertex_position;\s*\}\s*MY_HIGHP_OR_MEDIUMP float mid_dist = screen_scale\*length\(vertex_position\.xy\/screen_scale - 0\.5\*love_ScreenSize\.xy\)\/length\(love_ScreenSize\.xy\);\s*MY_HIGHP_OR_MEDIUMP vec2 mouse_offset = \(vertex_position\.xy - mouse_screen_pos\.xy\)\/screen_scale;\s*MY_HIGHP_OR_MEDIUMP float scale = 0\.002\*\(-0\.03 - 0\.3\*max\(0\., 0\.3-mid_dist\)\)\s*\*hovering\*\(length\(mouse_offset\)\*length\(mouse_offset\)\)\/\(2\. -mid_dist\);\s*return transform_projection \* vertex_position \+ vec4\(0,0,0,scale\);/,
+        '#ifdef GL_ES\n    return transform_projection * vertex_position;\n#else\n    if (hovering <= 0.){\n        return transform_projection * vertex_position;\n    }\n    MY_HIGHP_OR_MEDIUMP float mid_dist = length(vertex_position.xy - 0.5*love_ScreenSize.xy)/length(love_ScreenSize.xy);\n    MY_HIGHP_OR_MEDIUMP vec2 mouse_offset = (vertex_position.xy - mouse_screen_pos.xy)/screen_scale;\n    MY_HIGHP_OR_MEDIUMP float scale = 0.002*(-0.03 - 0.3*max(0., 0.3-mid_dist))\n                *hovering*(length(mouse_offset)*length(mouse_offset))/(2. -mid_dist);\n    return transform_projection * vertex_position + vec4(0,0,0,scale);\n#endif'
+      );
   }
   return out;
 }

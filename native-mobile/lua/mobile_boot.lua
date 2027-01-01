@@ -633,6 +633,14 @@ if G then
     G.HIGHLIGHT_H = 0.28 * (G.CARD_H or 2.751)
     G.FPS_CAP = flags.fps_cap or (flags.bench and 1000 or (G.SETTINGS.mobile_fps_cap or 60))
     G.SETTINGS.GRAPHICS.texture_scaling = 2
+    if IS_MOBILE_ENV then
+      G.SETTINGS.skip_splash = 'Yes'
+    end
+    if IS_ANDROID and not G.SETTINGS.mobile_crt_v2_migrated then
+      G.SETTINGS.GRAPHICS.crt = 0
+      G.SETTINGS.GRAPHICS.bloom = 1
+      G.SETTINGS.mobile_crt_v2_migrated = true
+    end
     if G.SETTINGS.mobile_fps_cap == nil then G.SETTINGS.mobile_fps_cap = 60 end
     if G.SETTINGS.mobile_haptics == nil then G.SETTINGS.mobile_haptics = true end
     if G.SETTINGS.mobile_swipe_actions == nil then G.SETTINGS.mobile_swipe_actions = true end
@@ -671,6 +679,12 @@ if Game and type(Game.set_globals) == 'function' then
       self.F_MOBILE_UI = true
       self.SETTINGS.language = detect_first_run_lang()
       self.SETTINGS.GRAPHICS.texture_scaling = 2
+      self.SETTINGS.skip_splash = 'Yes'
+      if IS_ANDROID and not self.SETTINGS.mobile_crt_v2_migrated then
+        self.SETTINGS.GRAPHICS.crt = 0
+        self.SETTINGS.GRAPHICS.bloom = 1
+        self.SETTINGS.mobile_crt_v2_migrated = true
+      end
       if self.SETTINGS.mobile_fps_cap == nil then self.SETTINGS.mobile_fps_cap = 60 end
       if self.SETTINGS.mobile_haptics == nil then self.SETTINGS.mobile_haptics = true end
       if self.SETTINGS.mobile_swipe_actions == nil then self.SETTINGS.mobile_swipe_actions = true end
@@ -2423,7 +2437,7 @@ do
     if G.CANVAS and type(G.CANVAS.release) == 'function' then
       pcall(G.CANVAS.release, G.CANVAS)
     end
-    G.CANVAS = love.graphics.newCanvas(cw, ch, { type = '2d', readable = true })
+    G.CANVAS = love.graphics.newCanvas(cw, ch, { type = '2d', readable = true, dpiscale = 1 })
     G.CANVAS:setFilter('linear', 'linear')
     G.AA_CANVAS = nil
 
@@ -2437,7 +2451,7 @@ do
     if G.__mob_bg_canvas and type(G.__mob_bg_canvas.release) == 'function' then
       pcall(G.__mob_bg_canvas.release, G.__mob_bg_canvas)
     end
-    G.__mob_bg_canvas = love.graphics.newCanvas(bw, bh, { type = '2d', readable = true })
+    G.__mob_bg_canvas = love.graphics.newCanvas(bw, bh, { type = '2d', readable = true, dpiscale = 1 })
     G.__mob_bg_canvas:setFilter('linear', 'linear')
 
     ATB_APPLY_MOBILE_LAYOUT()
@@ -3024,8 +3038,8 @@ do
       local crt_eff = G.SETTINGS.GRAPHICS.crt * 0.3
       crt:send('distortion_fac', FLAT_ONE)
       crt:send('scale_fac', FLAT_ONE)
-      crt:send('feather_fac', 0.0001)
-      crt:send('bloom_fac', G.SETTINGS.GRAPHICS.bloom - 1)
+      crt:send('feather_fac', 0.02)
+      crt:send('bloom_fac', (G.SETTINGS.GRAPHICS.bloom or 1) - 1)
       crt:send('time', 400 + G.TIMERS.REAL)
       crt:send('noise_fac', 0.001 * crt_eff / 100)
       crt:send('crt_intensity', 0.16 * crt_eff / 100)
@@ -3033,7 +3047,7 @@ do
       crt:send('scanlines', self.CANVAS:getPixelHeight() * 0.75 / cscale)
       crt:send('mouse_screen_pos', G.video_control and { win_w / 2, win_h / 2 } or { G.ARGS.eased_cursor_pos.sx, G.ARGS.eased_cursor_pos.sy })
       crt:send('screen_scale', G.TILESCALE * G.TILESIZE)
-      crt:send('hovering', 1)
+      crt:send('hovering', 0)
       lg.setShader(crt)
     end
 
