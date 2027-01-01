@@ -614,6 +614,114 @@ nuGC = function()
   collectgarbage('step', 8)
 end
 
+-- Responsive mobile loading screen (fixes pure-black bg, wrong getMode() size, and tiny 300x30 bar on Android)
+do
+  local boot_last_progress = 0
+  local boot_title_font = nil
+  local boot_pct_font = nil
+  local boot_font_short = -1
+
+  local function ensure_boot_fonts(short_edge)
+    local key = math.max(320, math.floor(short_edge / 40) * 40)
+    if boot_title_font and boot_pct_font and boot_font_short == key then
+      return boot_title_font, boot_pct_font
+    end
+    boot_font_short = key
+    local title_sz = math.max(28, math.min(96, math.floor(key * 0.095)))
+    local pct_sz = math.max(14, math.min(34, math.floor(key * 0.032)))
+    local ok_t, ft = pcall(love.graphics.newFont, 'resources/fonts/m6x11plus.ttf', title_sz)
+    local ok_p, fp = pcall(love.graphics.newFont, 'resources/fonts/m6x11plus.ttf', pct_sz)
+    boot_title_font = (ok_t and ft) or love.graphics.getFont()
+    boot_pct_font = (ok_p and fp) or love.graphics.getFont()
+    return boot_title_font, boot_pct_font
+  end
+
+  function boot_timer(_label, _next, progress)
+    if type(progress) == 'number' then
+      if progress > boot_last_progress then
+        boot_last_progress = math.min(1, progress)
+      end
+    else
+      boot_last_progress = math.min(0.95, boot_last_progress + 0.01)
+    end
+    local p = math.max(0, math.min(1, boot_last_progress))
+
+    local w, h = love.graphics.getDimensions()
+    if not w or not h or w <= 0 or h <= 0 then
+      w, h = love.window.getMode()
+    end
+    w = math.max(1, w or 1280)
+    h = math.max(1, h or 720)
+
+    local short_edge = math.min(w, h)
+    local title_font, pct_font = ensure_boot_fonts(short_edge)
+    if G then
+      G.LOADING = G.LOADING or { font = pct_font }
+    end
+
+    local bar_w = math.floor(math.max(240, math.min(w * 0.46, 680)))
+    local bar_h = math.floor(math.max(22, math.min(h * 0.042, 42)))
+    local bar_x = math.floor((w - bar_w) * 0.5)
+    local bar_y = math.floor(h * 0.54)
+    local radius = math.max(6, math.floor(bar_h * 0.28))
+
+    local lg = love.graphics
+    lg.setCanvas()
+    lg.push()
+    lg.origin()
+    lg.setScissor()
+    lg.setShader()
+    lg.clear(0.075, 0.105, 0.155, 1)
+
+    -- Centered title
+    local prev_font = lg.getFont()
+    lg.setFont(title_font)
+    local title = 'BALATRO'
+    local tw = title_font:getWidth(title)
+    local th = title_font:getHeight()
+    local tx = math.floor((w - tw) * 0.5)
+    local ty = math.floor(bar_y - th - math.max(24, bar_h * 1.1))
+    lg.setColor(0, 0, 0, 0.45)
+    lg.print(title, tx + 3, ty + 4)
+    lg.setColor(0.95, 0.36, 0.33, 1)
+    lg.print(title, tx, ty)
+
+    -- Track background
+    lg.setColor(0.04, 0.055, 0.085, 0.92)
+    lg.rectangle('fill', bar_x, bar_y, bar_w, bar_h, radius, radius)
+
+    -- Progress fill
+    if p > 0 then
+      local fill_w = math.max(radius * 2, math.floor(bar_w * p))
+      if fill_w > bar_w then fill_w = bar_w end
+      lg.setColor(0.22, 0.68, 0.98, 1)
+      lg.rectangle('fill', bar_x, bar_y, fill_w, bar_h, radius, radius)
+    end
+
+    -- Outline
+    lg.setColor(1, 1, 1, 0.92)
+    lg.setLineWidth(math.max(2, math.floor(bar_h * 0.09)))
+    lg.rectangle('line', bar_x, bar_y, bar_w, bar_h, radius, radius)
+
+    -- Percentage label
+    lg.setFont(pct_font)
+    local pct_txt = string.format('%d%%', math.floor(p * 100 + 0.5))
+    local pw = pct_font:getWidth(pct_txt)
+    local ph = pct_font:getHeight()
+    lg.setColor(0.92, 0.96, 1, 0.95)
+    lg.print(pct_txt, math.floor((w - pw) * 0.5), math.floor(bar_y + bar_h + math.max(12, ph * 0.55)))
+
+    lg.setFont(prev_font)
+    lg.setColor(1, 1, 1, 1)
+    lg.pop()
+    lg.present()
+
+    if G and G.ARGS and love.timer then
+      G.ARGS.bt = love.timer.getTime()
+    end
+  end
+end
+
 -- Disable desktop-only flags on mobile
 if G then
   if IS_MOBILE_ENV then
@@ -731,6 +839,7 @@ if G and G.FUNCS and type(G.FUNCS.apply_window_changes) == 'function' then
       if love.window and love.window.setVSync then
         pcall(love.window.setVSync, flags.bench and 0 or 1)
       end
+      love.resize(love.graphics.getDimensions())
     else
       love.resize(love.graphics.getDimensions())
       if G.save_settings then pcall(G.save_settings, G) end
@@ -2806,6 +2915,12 @@ do
 
     local lg = love.graphics
     local _, _, win_w, win_h = get_game_viewport()
+    if (not self.CANVAS) or G.__mob_win_w ~= win_w or G.__mob_win_h ~= win_h then
+      if love.resize and win_w > 0 and win_h > 0 then
+        love.resize(love.graphics.getDimensions())
+        _, _, win_w, win_h = get_game_viewport()
+      end
+    end
     local cscale = G.CANV_SCALE or 1
     local bg_canv = G.__mob_bg_canvas
 
