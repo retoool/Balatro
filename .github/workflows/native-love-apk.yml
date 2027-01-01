@@ -114,7 +114,7 @@ jobs:
                 sleep 3
                 break
               fi
-              if grep -qE "BALATRO_ERR|FATAL EXCEPTION|Oops! Something went wrong" emu-shots/adb_logcat.txt; then
+              if grep -qE "BALATRO_ERR|Oops! Something went wrong|Process: com\.balatro|AndroidRuntime.*com\.balatro" emu-shots/adb_logcat.txt; then
                 echo "Detected fatal error at poll $i"
                 break
               fi
@@ -129,9 +129,9 @@ jobs:
               tail -n 120 emu-shots/adb_logcat.txt
               exit 1
             fi
-            if grep -qE "BALATRO_ERR|FATAL EXCEPTION|Oops! Something went wrong|AndroidRuntime.*com\.balatro" emu-shots/adb_logcat.txt; then
+            if grep -qE "BALATRO_ERR|Oops! Something went wrong|Process: com\.balatro|AndroidRuntime.*com\.balatro" emu-shots/adb_logcat.txt; then
               echo "ERROR: Fatal crash detected in logcat!"
-              grep -nE -C 5 "BALATRO_ERR|FATAL EXCEPTION|Oops! Something went wrong|AndroidRuntime" emu-shots/adb_logcat.txt || true
+              grep -nE -C 5 "BALATRO_ERR|Oops! Something went wrong|Process: com\.balatro|AndroidRuntime" emu-shots/adb_logcat.txt || true
               exit 1
             fi
             SIZE=$(adb shell wm size 2>/dev/null | tr -d '\r' | grep -oE '[0-9]+x[0-9]+' | tail -n 1 || true)
@@ -176,18 +176,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="native-emu-debug"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f "$TAG" "$GITHUB_SHA"
-          git push -f origin "refs/tags/$TAG"
-          FILES=$(ls emu-shots/* 2>/dev/null || true)
-          if [ -n "$FILES" ]; then
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" $FILES --clobber
-            else
-              gh release create "$TAG" $FILES --title "Emulator Debug" --notes "Latest failure logs" --prerelease
-            fi
+          mkdir -p emu-shots
+          {
+            echo "=== SHA: $GITHUB_SHA ==="
+            ls -la emu-shots/ || true
+            echo "=== emu_script.log ==="
+            cat emu-shots/emu_script.log 2>/dev/null || echo "(no emu_script.log)"
+            echo "=== Filtered adb_logcat.txt ==="
+            grep -E "BALATRO_BOOT|BALATRO_ERR|BalatroFoldable|SDL|SurfaceFlinger|com\.balatro|FATAL|AndroidRuntime|ActivityTaskManager.*balatro" emu-shots/adb_logcat.txt 2>/dev/null | tail -n 200 || true
+            echo "=== Tail 120 adb_logcat.txt ==="
+            tail -n 120 emu-shots/adb_logcat.txt 2>/dev/null || true
+          } > emu-shots/diag_summary.txt
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Emulator Debug" --notes "Latest failure logs" --prerelease || true
           fi
+          for f in emu-shots/diag_summary.txt emu-shots/emu_script.log emu-shots/adb_logcat.txt emu-shots/emu_01_title.png emu-shots/emu_02_after_tap.png; do
+            if [ -s "$f" ]; then
+              gh release upload "$TAG" "$f" --clobber || true
+            fi
+          done
 
       - name: Verify All 4 Screen Quadrants Are Rendered (No Black / Half-Black Screen)
         run: node native-mobile/scripts/verify_android_screenshots.mjs emu-shots/emu_01_title.png emu-shots/emu_02_after_tap.png

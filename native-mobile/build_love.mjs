@@ -144,6 +144,10 @@ function love.conf(t)
   t.window.minheight = 100
   t.window.resizable = true
   t.window.highdpi = false
+  local is_android = (love._os == 'Android')
+  t.window.usedpiscale = false
+  t.window.fullscreen = is_android
+  t.window.fullscreentype = 'desktop'
   t.window.vsync = 1
   t.modules.video = false
   t.modules.physics = false
