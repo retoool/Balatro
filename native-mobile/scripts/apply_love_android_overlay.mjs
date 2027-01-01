@@ -71,7 +71,23 @@ gp = gp.replace(/^app\.name_byte_array\s*=.*$/m, '');
 fs.writeFileSync(gpPath, gp.trim() + '\n', 'utf8');
 console.log('==> Patched gradle.properties');
 
-// 5. Verify launcher manifest override exists
+// 5. Inject androidx.window:window-java dependency into app/build.gradle (idempotent, pure Java 17)
+const appGradlePath = path.join(LOVE_DIR, 'app', 'build.gradle');
+if (fs.existsSync(appGradlePath)) {
+  let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  if (!gradle.includes('androidx.window:window-java')) {
+    gradle = gradle.replace(
+      /dependencies\s*\{/,
+      "dependencies {\n    implementation 'androidx.window:window-java:1.2.0'"
+    );
+    fs.writeFileSync(appGradlePath, gradle, 'utf8');
+    console.log('==> Injected androidx.window:window-java:1.2.0 into app/build.gradle');
+  } else {
+    console.log('==> androidx.window:window-java already present in app/build.gradle');
+  }
+}
+
+// 6. Verify launcher manifest override exists
 const manifestPath = path.join(LOVE_DIR, 'app', 'src', 'embed', 'AndroidManifest.xml');
 const manifest = fs.readFileSync(manifestPath, 'utf8');
 if (!manifest.includes('com.balatro.native_mobile.BalatroActivity')) {

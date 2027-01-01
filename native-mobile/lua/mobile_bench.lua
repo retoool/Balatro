@@ -143,6 +143,7 @@ local function write_screenshot(dir, name)
 end
 
 function B.attach(mob)
+  pcall(function() io.stdout:setvbuf('no') end)
   local boot_t0 = love.timer.getTime()
   local stage = 'wait_menu'
   local stage_frames = 0
@@ -543,6 +544,78 @@ function B.attach(mob)
           write_screenshot(mob.flags.shot_dir, '05_foldable_square_gameplay.png')
         elseif results._shot and elapsed >= 1.85 then
           results._shot = nil
+          -- Enter simulated Huawei Mate X5 Tabletop Hover Mode (HALF_OPENED + HORIZONTAL hinge at y=540..580)
+          mob.set_fold_state({
+            posture = 'HALF_OPENED',
+            orientation = 'HORIZONTAL',
+            left = 0, top = 540, right = 1000, bottom = 580,
+            separating = true, is_foldable = true, dismissed = false,
+          })
+          next_stage('test_foldable_tabletop_enter')
+        end
+
+      elseif stage == 'test_foldable_tabletop_enter' then
+        if not results._t1 and elapsed >= 0.45 then
+          results._t1 = true
+          local x1, y1 = obj_screen_center(G.hand.cards[1])
+          if x1 then fast_tap(x1, y1, true) end
+        elseif not results._shot and elapsed >= 0.85 then
+          results._shot = true
+          local hl = G.hand and G.hand.highlighted and #G.hand.highlighted or 0
+          local ch = G.CANVAS and G.CANVAS:getHeight() or 0
+          results.interactions.foldable_tabletop_enter = {
+            pass = (mob.is_tabletop_active() == true and ch == 540 and hl >= 1),
+            tabletopActive = mob.is_tabletop_active(),
+            canvasH = ch,
+            highlightedCount = hl,
+          }
+          write_screenshot(mob.flags.shot_dir, '10_foldable_tabletop_hover.png')
+        elseif results._shot and elapsed >= 1.15 then
+          results._t1, results._shot = nil, nil
+          next_stage('test_foldable_tabletop_deck_play')
+        end
+
+      elseif stage == 'test_foldable_tabletop_deck_play' then
+        if not results._t1 and elapsed >= 0.15 then
+          results._t1 = true
+          results._tt_hands_before = G.GAME.current_round.hands_left
+          for i = 1, #(mob._tabletop_buttons or {}) do
+            local btn = mob._tabletop_buttons[i]
+            if btn.id == 'play' then
+              fast_tap(btn.x + btn.w * 0.5, btn.y + btn.h * 0.5, true)
+              break
+            end
+          end
+        elseif (elapsed >= 3.8 and G.STATE == G.STATES.SELECTING_HAND) or elapsed >= 7.0 then
+          local after = G.GAME.current_round.hands_left
+          results.interactions.foldable_tabletop_deck_play = {
+            pass = (results._tt_hands_before ~= nil and after < results._tt_hands_before),
+            handsBefore = results._tt_hands_before,
+            handsAfter = after,
+          }
+          results._t1, results._tt_hands_before = nil, nil
+          next_stage('test_foldable_tabletop_exit')
+        end
+
+      elseif stage == 'test_foldable_tabletop_exit' then
+        if not results._t1 and elapsed >= 0.15 then
+          results._t1 = true
+          for i = 1, #(mob._tabletop_buttons or {}) do
+            local btn = mob._tabletop_buttons[i]
+            if btn.id == 'fullscreen' then
+              fast_tap(btn.x + btn.w * 0.5, btn.y + btn.h * 0.5, true)
+              break
+            end
+          end
+        elseif elapsed >= 0.55 then
+          local ch = G.CANVAS and G.CANVAS:getHeight() or 0
+          results.interactions.foldable_tabletop_exit_fullscreen = {
+            pass = (mob.is_tabletop_active() == false and ch == 1120),
+            tabletopActive = mob.is_tabletop_active(),
+            canvasH = ch,
+          }
+          results._t1 = nil
+          mob.set_fold_state({ posture = 'NORMAL', orientation = 'NONE', top = 0, bottom = 0, dismissed = false })
           if G and G.SETTINGS then G.SETTINGS.mobile_render_cap = 960 end
           love.window.updateMode(2532, 1170, { resizable = true, vsync = 0, highdpi = true })
           love.resize(love.graphics.getDimensions())

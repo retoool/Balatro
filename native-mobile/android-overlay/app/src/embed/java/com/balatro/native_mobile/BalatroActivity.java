@@ -2,42 +2,101 @@ package com.balatro.native_mobile;
 
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
 import android.view.WindowManager;
 
+import androidx.core.util.Consumer;
+import androidx.window.java.layout.WindowInfoTrackerCallbackAdapter;
+import androidx.window.layout.DisplayFeature;
+import androidx.window.layout.FoldingFeature;
+import androidx.window.layout.WindowInfoTracker;
+import androidx.window.layout.WindowLayoutInfo;
+
 import org.love2d.android.GameActivity;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
- * Native LÖVE 11.5 (SDL2 + LuaJIT + OpenGL ES 3) Activity tailored for mobile & Huawei foldables:
- * - Edge-to-edge punch-hole cutout rendering (no black notch bars)
- * - Automatic landscape lock ONLY on regular narrow phones; Huawei foldables & tablets stay adaptive
+ * Native LÖVE 11.5 (SDL2 + LuaJIT + OpenGL ES 3) Activity tailored for mobile & foldables:
+ * - Edge-to-edge punch-hole cutout rendering + GameActivity.setImmersiveMode(true) for real safe-area insets
+ * - Automatic landscape lock ONLY on regular narrow phones; Huawei/Honor/Samsung/Xiaomi/OPPO/vivo foldables stay adaptive
+ * - Jetpack WindowManager FoldingFeature listener writing fold_state.txt atomically for native Lua Tabletop Hover Mode
  * - Sticky immersive full-screen + keep-screen-on
  */
 public class BalatroActivity extends GameActivity {
+    private static final String TAG = "BalatroFoldable";
+
     private static final String[] HUAWEI_FOLD_PREFIXES = {
         "TAH-", "TET-", "PAL-", "ALT-", "ICL-", "GRL-",
         "VLI-", "BAL-", "LEM-", "VER-", "TSP-", "PSD-"
     };
-    private static final String[] HUAWEI_FOLD_KEYWORDS = {
-        "MATE X", "POCKET", "PURA X"
+    private static final String[] FOLD_KEYWORDS = {
+        "MATE X", "POCKET", "PURA X", "MAGIC V",
+        "FOLD", "FLIP", "FIND N", "X FOLD"
     };
+    private static final String[] SAMSUNG_FOLD_PREFIXES = {
+        "SM-F9", "SM-F7"
+    };
+
+    private WindowInfoTrackerCallbackAdapter windowInfoTracker;
+    private Consumer<WindowLayoutInfo> layoutInfoListener;
+    private boolean hasObservedFoldingFeature = false;
+    private String lastSerializedState = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setImmersiveMode(true); // Ensures GameActivity.shortEdgesMode = true so love.window.getSafeArea() works
         applyCutoutMode();
         applyAdaptiveOrientation();
         applyImmersive();
+
+        try {
+            windowInfoTracker = new WindowInfoTrackerCallbackAdapter(WindowInfoTracker.getOrCreate(this));
+            layoutInfoListener = this::onWindowLayoutInfo;
+        } catch (Throwable t) {
+            Log.w(TAG, "WindowInfoTracker unavailable on this device: " + t.getMessage());
+            windowInfoTracker = null;
+            layoutInfoListener = null;
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (windowInfoTracker != null && layoutInfoListener != null) {
+            try {
+                windowInfoTracker.addWindowLayoutInfoListener(this, Runnable::run, layoutInfoListener);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to register fold listener: " + t.getMessage());
+            }
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        if (windowInfoTracker != null && layoutInfoListener != null) {
+            try {
+                windowInfoTracker.removeWindowLayoutInfoListener(layoutInfoListener);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to unregister fold listener: " + t.getMessage());
+            }
+        }
+        super.onStop();
     }
 
     @Override
     public void onResume() {
         super.onResume();
+        setImmersiveMode(true);
         applyCutoutMode();
         applyAdaptiveOrientation();
         applyImmersive();
@@ -54,8 +113,93 @@ public class BalatroActivity extends GameActivity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        applyCutoutMode();
         applyAdaptiveOrientation();
         applyImmersive();
+    }
+
+    private void onWindowLayoutInfo(WindowLayoutInfo layoutInfo) {
+        String posture = "NORMAL";
+        String orientation = "NONE";
+        int left = 0, top = 0, right = 0, bottom = 0;
+        boolean separating = false;
+
+        if (layoutInfo != null) {
+            for (DisplayFeature df : layoutInfo.getDisplayFeatures()) {
+                if (df instanceof FoldingFeature) {
+                    FoldingFeature ff = (FoldingFeature) df;
+                    hasObservedFoldingFeature = true;
+                    FoldingFeature.State st = ff.getState();
+                    if (st == FoldingFeature.State.HALF_OPENED) {
+                        posture = "HALF_OPENED";
+                    } else if (st == FoldingFeature.State.FLAT) {
+                        posture = "FLAT";
+                    }
+                    FoldingFeature.Orientation ori = ff.getOrientation();
+                    if (ori == FoldingFeature.Orientation.HORIZONTAL) {
+                        orientation = "HORIZONTAL";
+                    } else if (ori == FoldingFeature.Orientation.VERTICAL) {
+                        orientation = "VERTICAL";
+                    }
+                    Rect b = ff.getBounds();
+                    if (b != null) {
+                        left = Math.max(0, b.left);
+                        top = Math.max(0, b.top);
+                        right = Math.max(left, b.right);
+                        bottom = Math.max(top, b.bottom);
+                    }
+                    separating = ff.isSeparating();
+                    break;
+                }
+            }
+        }
+
+        boolean foldable = isFoldableDevice();
+        String payload = String.format(
+            Locale.US,
+            "posture=%s\norientation=%s\nleft=%d\ntop=%d\nright=%d\nbottom=%d\nseparating=%d\nfoldable=%d\n",
+            posture, orientation, left, top, right, bottom, separating ? 1 : 0, foldable ? 1 : 0
+        );
+
+        if (!payload.equals(lastSerializedState)) {
+            lastSerializedState = payload;
+            writeFoldStateFiles(payload);
+            runOnUiThread(this::applyAdaptiveOrientation);
+        }
+    }
+
+    private void writeFoldStateFiles(String payload) {
+        byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+        writeAtomically(new File(getFilesDir(), "save/BalatroMobile/fold_state.txt"), bytes);
+        File ext = getExternalFilesDir(null);
+        if (ext != null) {
+            writeAtomically(new File(ext, "fold_state.txt"), bytes);
+        }
+    }
+
+    private void writeAtomically(File target, byte[] bytes) {
+        try {
+            File parent = target.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            File tmp = new File(target.getAbsolutePath() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            if (!tmp.renameTo(target)) {
+                try (FileOutputStream fos = new FileOutputStream(target)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed writing fold_state.txt: " + t.getMessage());
+        }
     }
 
     private void applyCutoutMode() {
@@ -80,17 +224,25 @@ public class BalatroActivity extends GameActivity {
         );
     }
 
-    private boolean isHuaweiFoldable() {
+    private boolean isFoldableDevice() {
+        if (hasObservedFoldingFeature) return true;
         String mfr = (Build.MANUFACTURER != null ? Build.MANUFACTURER : "").toUpperCase(Locale.US);
         String brand = (Build.BRAND != null ? Build.BRAND : "").toUpperCase(Locale.US);
+        String model = (Build.MODEL != null ? Build.MODEL : "").toUpperCase(Locale.US);
+
         boolean isHw = mfr.contains("HUAWEI") || mfr.contains("HONOR")
             || brand.contains("HUAWEI") || brand.contains("HONOR");
-        if (!isHw) return false;
-        String model = (Build.MODEL != null ? Build.MODEL : "").toUpperCase(Locale.US);
-        for (String p : HUAWEI_FOLD_PREFIXES) {
-            if (model.startsWith(p)) return true;
+        if (isHw) {
+            for (String p : HUAWEI_FOLD_PREFIXES) {
+                if (model.startsWith(p)) return true;
+            }
         }
-        for (String kw : HUAWEI_FOLD_KEYWORDS) {
+        if (mfr.contains("SAMSUNG") || brand.contains("SAMSUNG")) {
+            for (String p : SAMSUNG_FOLD_PREFIXES) {
+                if (model.startsWith(p)) return true;
+            }
+        }
+        for (String kw : FOLD_KEYWORDS) {
             if (model.contains(kw)) return true;
         }
         return false;
@@ -98,7 +250,7 @@ public class BalatroActivity extends GameActivity {
 
     private void applyAdaptiveOrientation() {
         int swDp = getResources().getConfiguration().smallestScreenWidthDp;
-        boolean regularNarrowPhone = (!isHuaweiFoldable()) && (swDp > 0 && swDp < 520);
+        boolean regularNarrowPhone = (!isFoldableDevice()) && (swDp > 0 && swDp < 520);
         int target = regularNarrowPhone
             ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             : ActivityInfo.SCREEN_ORIENTATION_FULL_USER;

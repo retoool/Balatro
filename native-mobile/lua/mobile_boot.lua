@@ -16,6 +16,7 @@ local flags = {
   render_cap = nil,
   lang = nil,
   perf_hud = false,
+  fold_posture = nil,
 }
 
 if type(arg) == 'table' then
@@ -39,6 +40,19 @@ if type(arg) == 'table' then
     elseif a:sub(1, 10) == '--fps-cap=' then flags.fps_cap = tonumber(a:sub(11))
     elseif a:sub(1, 13) == '--render-cap=' then flags.render_cap = tonumber(a:sub(14))
     elseif a:sub(1, 7) == '--lang=' then flags.lang = a:sub(8)
+    elseif a:sub(1, 15) == '--fold-posture=' then
+      local p, o, t, b = a:sub(16):match('([^,]+),([^,]+),([%d%.]+),([%d%.]+)')
+      if p then
+        flags.fold_posture = {
+          posture = p,
+          orientation = o,
+          top = tonumber(t) or 0,
+          bottom = tonumber(b) or 0,
+          separating = true,
+          is_foldable = true,
+          dismissed = false,
+        }
+      end
     end
   end
 end
@@ -110,9 +124,127 @@ local hud_font = nil
 local swipe_state = { active = false, sx = 0, sy = 0, cx = 0, cy = 0, t0 = 0, dir = nil, ready = false }
 local pending_sell = { card = nil, time = -10 }
 
-local function set_perf_hud(v)
-  perf_hud_on = not not v
-  if G and G.SETTINGS then G.SETTINGS.mobile_perf_hud = perf_hud_on end
+-- Foldable posture & native Tabletop Hover Control Deck state
+M.fold = {
+  posture = (flags.fold_posture and flags.fold_posture.posture) or 'NORMAL',
+  orientation = (flags.fold_posture and flags.fold_posture.orientation) or 'NONE',
+  left = 0,
+  top = (flags.fold_posture and flags.fold_posture.top) or 0,
+  right = 0,
+  bottom = (flags.fold_posture and flags.fold_posture.bottom) or 0,
+  separating = (flags.fold_posture and flags.fold_posture.separating) or false,
+  is_foldable = (flags.fold_posture and flags.fold_posture.is_foldable) or false,
+  dismissed = false,
+}
+M._tabletop_buttons = {}
+M._tabletop_reenter_rect = nil
+local tabletop_pressed_id = nil
+local last_fold_poll = -1
+local last_fold_modtime = -1
+
+local function is_tabletop_active()
+  if G and G.SETTINGS and G.SETTINGS.mobile_tabletop == false then return false end
+  if M.fold.dismissed then return false end
+  if M.fold.posture ~= 'HALF_OPENED' or M.fold.orientation ~= 'HORIZONTAL' then return false end
+  local _, win_h = love.graphics.getDimensions()
+  local top = tonumber(M.fold.top) or 0
+  local bottom = tonumber(M.fold.bottom) or top
+  return top >= 220 and (win_h - bottom) >= 180
+end
+M.is_tabletop_active = is_tabletop_active
+
+local function get_game_viewport()
+  local win_w, win_h = love.graphics.getDimensions()
+  if is_tabletop_active() then
+    local vh = math.max(220, math.min(win_h - 180, math.floor(M.fold.top)))
+    return 0, 0, win_w, vh
+  end
+  return 0, 0, win_w, win_h
+end
+M.get_game_viewport = get_game_viewport
+
+function M.set_fold_state(tbl)
+  if type(tbl) ~= 'table' then return end
+  local was_active = is_tabletop_active()
+  local prev_top = M.fold.top
+  if tbl.posture ~= nil then M.fold.posture = tostring(tbl.posture) end
+  if tbl.orientation ~= nil then M.fold.orientation = tostring(tbl.orientation) end
+  if tbl.left ~= nil then M.fold.left = tonumber(tbl.left) or 0 end
+  if tbl.top ~= nil then M.fold.top = tonumber(tbl.top) or 0 end
+  if tbl.right ~= nil then M.fold.right = tonumber(tbl.right) or 0 end
+  if tbl.bottom ~= nil then M.fold.bottom = tonumber(tbl.bottom) or M.fold.top end
+  if tbl.separating ~= nil then M.fold.separating = not not tbl.separating end
+  if tbl.is_foldable ~= nil then M.fold.is_foldable = not not tbl.is_foldable end
+  if tbl.dismissed ~= nil then M.fold.dismissed = not not tbl.dismissed end
+  local now_active = is_tabletop_active()
+  if was_active ~= now_active or (now_active and prev_top ~= M.fold.top) then
+    if love.resize and love.graphics then
+      love.resize(love.graphics.getDimensions())
+    end
+  end
+end
+
+local function poll_fold_state(now)
+  if not IS_ANDROID or flags.fold_posture then return end
+  if now - last_fold_poll < 0.25 then return end
+  last_fold_poll = now
+  if not (love.filesystem and love.filesystem.getInfo) then return end
+  local info = love.filesystem.getInfo('fold_state.txt')
+  if not info then return end
+  local mt = info.modtime or 0
+  if mt == last_fold_modtime then return end
+  last_fold_modtime = mt
+  local content = love.filesystem.read('fold_state.txt')
+  if not content or content == '' then return end
+  local parsed = {}
+  for k, v in content:gmatch('([%w_]+)=([^\r\n]+)') do
+    if k == 'posture' or k == 'orientation' then
+      parsed[k] = v
+    elseif k == 'separating' then
+      parsed.separating = (v == '1' or v == 'true')
+    elseif k == 'foldable' then
+      parsed.is_foldable = (v == '1' or v == 'true')
+    else
+      parsed[k] = tonumber(v) or 0
+    end
+  end
+  if parsed.posture and parsed.posture ~= 'HALF_OPENED' then
+    parsed.dismissed = false
+  end
+  M.set_fold_state(parsed)
+end
+
+local function hit_rect(px, py, r)
+  return r and px >= r.x and px <= r.x + r.w and py >= r.y and py <= r.y + r.h
+end
+
+local function trigger_tabletop_action(id)
+  if not id then return end
+  M.haptic((id == 'play' or id == 'discard') and 0.022 or 0.012)
+  if id == 'play' then
+    if G and G.FUNCS and G.FUNCS.play_cards_from_highlighted and G.hand and G.hand.highlighted and #G.hand.highlighted > 0 then
+      G.FUNCS.play_cards_from_highlighted()
+    end
+  elseif id == 'discard' then
+    if G and G.FUNCS and G.FUNCS.discard_cards_from_highlighted and G.hand and G.hand.highlighted and #G.hand.highlighted > 0 then
+      G.FUNCS.discard_cards_from_highlighted()
+    end
+  elseif id == 'sort_rank' then
+    if G and G.FUNCS and G.FUNCS.sort_hand_value then G.FUNCS.sort_hand_value() end
+  elseif id == 'sort_suit' then
+    if G and G.FUNCS and G.FUNCS.sort_hand_suit then G.FUNCS.sort_hand_suit() end
+  elseif id == 'clear' then
+    if G and G.CONTROLLER and G.CONTROLLER.queue_R_cursor_press then
+      G.CONTROLLER:queue_R_cursor_press(0, 0)
+    end
+    if ATB_CLEAR_PINNED_TOOLTIP then ATB_CLEAR_PINNED_TOOLTIP() end
+  elseif id == 'deck' then
+    if G and G.FUNCS and G.FUNCS.deck_info then G.FUNCS.deck_info() end
+  elseif id == 'options' then
+    if G and G.FUNCS and G.FUNCS.options then G.FUNCS.options() end
+  elseif id == 'fullscreen' then
+    M.set_fold_state({ dismissed = true })
+  end
 end
 
 local function get_overlay_font()
@@ -129,6 +261,163 @@ local function get_hud_font()
   if ok and f then hud_font = f; return f end
   hud_font = love.graphics.getFont()
   return hud_font
+end
+
+local function draw_tabletop_deck(w, h)
+  M._tabletop_buttons = {}
+  M._tabletop_reenter_rect = nil
+  local lang = (G and G.SETTINGS and G.SETTINGS.language) or 'zh_CN'
+  local is_zh = (lang == 'zh_CN' or lang == 'zh_TW')
+  local hover_possible = (M.fold.posture == 'HALF_OPENED' and M.fold.orientation == 'HORIZONTAL'
+    and (not G or not G.SETTINGS or G.SETTINGS.mobile_tabletop ~= false))
+
+  -- Compact top-right re-enter pill when user dismissed tabletop into full-screen
+  if not is_tabletop_active() then
+    if hover_possible and M.fold.dismissed then
+      local f = get_overlay_font()
+      local prev_f = love.graphics.getFont()
+      local label = is_zh and '折叠悬停' or 'Tabletop'
+      love.graphics.push()
+      love.graphics.origin()
+      love.graphics.setShader()
+      love.graphics.setFont(f)
+      local tw, th = f:getWidth(label), f:getHeight()
+      local bw, bh = tw + 26, th + 14
+      local bx = w - bw - math.max(14, M.stats.safe_right + 12)
+      local by = math.max(12, M.stats.safe_top + 10)
+      M._tabletop_reenter_rect = { x = bx, y = by, w = bw, h = bh }
+      love.graphics.setColor(0.08, 0.12, 0.18, 0.86)
+      love.graphics.rectangle('fill', bx, by, bw, bh, bh * 0.5, bh * 0.5)
+      love.graphics.setColor(0.35, 0.72, 1.0, 0.9)
+      love.graphics.setLineWidth(1.6)
+      love.graphics.rectangle('line', bx, by, bw, bh, bh * 0.5, bh * 0.5)
+      love.graphics.setColor(1, 1, 1, 1)
+      love.graphics.print(label, bx + 13, by + 7)
+      love.graphics.setFont(prev_f)
+      love.graphics.pop()
+    end
+    return
+  end
+
+  local hinge_top = math.max(220, math.floor(M.fold.top))
+  local hinge_bot = math.max(hinge_top, math.min(h - 180, math.floor(M.fold.bottom)))
+  local deck_y = hinge_bot
+  local deck_h = h - deck_y
+  local pad_x = math.max(20, M.stats.safe_left + 16)
+  local inner_w = w - pad_x * 2
+  local f = get_overlay_font()
+  local prev_f = love.graphics.getFont()
+
+  local hl_cnt = (G and G.hand and G.hand.highlighted and #G.hand.highlighted) or 0
+  local cr = G and G.GAME and G.GAME.current_round
+  local hands_left = (cr and cr.hands_left) or 0
+  local discards_left = (cr and cr.discards_left) or 0
+  local hand_info = cr and cr.current_hand
+  local hand_name = (hand_info and hand_info.handname and hand_info.handname ~= '') and hand_info.handname or ''
+  local chips_txt = (hand_info and hand_info.chip_text) or '0'
+  local mult_txt = (hand_info and hand_info.mult_text) or '0'
+  local can_play = (hl_cnt > 0 and hands_left > 0 and G and G.STATE == G.STATES.SELECTING_HAND)
+  local can_discard = (hl_cnt > 0 and discards_left > 0 and G and G.STATE == G.STATES.SELECTING_HAND)
+
+  love.graphics.push()
+  love.graphics.origin()
+  love.graphics.setShader()
+  love.graphics.setFont(f)
+
+  -- Hinge seam bar
+  if hinge_bot > hinge_top then
+    love.graphics.setColor(0.03, 0.04, 0.06, 1)
+    love.graphics.rectangle('fill', 0, hinge_top, w, hinge_bot - hinge_top)
+  end
+  love.graphics.setColor(0.24, 0.32, 0.42, 0.9)
+  love.graphics.rectangle('fill', w * 0.36, hinge_top + math.max(2, (hinge_bot - hinge_top) * 0.42), w * 0.28, 3, 2, 2)
+
+  -- Lower deck backdrop
+  love.graphics.setColor(0.075, 0.098, 0.13, 1)
+  love.graphics.rectangle('fill', 0, deck_y, w, deck_h)
+  love.graphics.setColor(0.22, 0.30, 0.40, 0.7)
+  love.graphics.rectangle('fill', 0, deck_y, w, 2)
+
+  -- Status strip
+  local status_y = deck_y + 14
+  local badge_label = is_zh and '折叠悬停' or 'Tabletop'
+  local badge_w = f:getWidth(badge_label) + 26
+  love.graphics.setColor(0.14, 0.28, 0.44, 0.95)
+  love.graphics.rectangle('fill', pad_x, status_y, badge_w, 34, 17, 17)
+  love.graphics.setColor(0.55, 0.85, 1.0, 1)
+  love.graphics.print(badge_label, pad_x + 13, status_y + 5)
+
+  local info_txt
+  if hand_name ~= '' then
+    info_txt = string.format('%s  %s x %s  |  %s %d/%d  %s %d',
+      hand_name, chips_txt, mult_txt,
+      is_zh and '剩余' or 'Left', hands_left, discards_left,
+      is_zh and '已选' or 'Sel', hl_cnt)
+  else
+    info_txt = string.format('%s  %s %d  /  %s %d  |  %s %d',
+      is_zh and '回合' or 'Round',
+      is_zh and '出牌' or 'Play', hands_left,
+      is_zh and '弃牌' or 'Disc', discards_left,
+      is_zh and '已选' or 'Sel', hl_cnt)
+  end
+  love.graphics.setColor(0.92, 0.95, 0.98, 0.95)
+  love.graphics.print(info_txt, pad_x + badge_w + 18, status_y + 5)
+
+  local function draw_btn(id, x, y, bw, bh, label, r, g, b, enabled)
+    local pressed = (tabletop_pressed_id == id)
+    local py = pressed and (y + 3) or y
+    local mult = enabled and (pressed and 0.82 or 1.0) or 0.42
+    if enabled and not pressed then
+      love.graphics.setColor(0, 0, 0, 0.42)
+      love.graphics.rectangle('fill', x, y + 5, bw, bh, 14, 14)
+    end
+    love.graphics.setColor(r * mult, g * mult, b * mult, 1)
+    love.graphics.rectangle('fill', x, py, bw, bh, 14, 14)
+    love.graphics.setColor(1, 1, 1, enabled and 0.28 or 0.10)
+    love.graphics.setLineWidth(2)
+    love.graphics.rectangle('line', x, py, bw, bh, 14, 14)
+    local tw, th = f:getWidth(label), f:getHeight()
+    love.graphics.setColor(1, 1, 1, enabled and 1 or 0.52)
+    love.graphics.print(label, x + (bw - tw) * 0.5, py + (bh - th) * 0.5)
+    M._tabletop_buttons[#M._tabletop_buttons + 1] = { id = id, x = x, y = y, w = bw, h = bh, enabled = enabled }
+  end
+
+  local gap = 16
+  local row1_y = status_y + 52
+  local avail_h = math.max(120, deck_h - (row1_y - deck_y) - math.max(20, M.stats.safe_bottom + 14))
+  local row1_h = math.floor(avail_h * 0.54)
+  local row2_y = row1_y + row1_h + gap
+  local row2_h = math.max(48, avail_h - row1_h - gap)
+
+  -- Row 1: Large primary Play / Discard buttons
+  local pri_w = (inner_w - gap) * 0.5
+  draw_btn('play', pad_x, row1_y, pri_w, row1_h, is_zh and '出牌' or 'Play', 0.05, 0.52, 0.96, can_play)
+  draw_btn('discard', pad_x + pri_w + gap, row1_y, pri_w, row1_h, is_zh and '弃牌' or 'Discard', 0.92, 0.26, 0.24, can_discard)
+
+  -- Row 2: Utility controls
+  local utils = {
+    { 'sort_rank', is_zh and '点数' or 'Rank', 0.90, 0.56, 0.14, true },
+    { 'sort_suit', is_zh and '花色' or 'Suit', 0.90, 0.56, 0.14, true },
+    { 'clear', is_zh and '取消选牌' or 'Clear', 0.34, 0.40, 0.48, hl_cnt > 0 },
+    { 'deck', is_zh and '牌组' or 'Deck', 0.14, 0.58, 0.56, true },
+    { 'options', is_zh and '选项' or 'Menu', 0.72, 0.46, 0.18, true },
+    { 'fullscreen', is_zh and '整屏' or 'Full', 0.24, 0.31, 0.42, true },
+  }
+  local u_gap = 12
+  local u_w = (inner_w - u_gap * (#utils - 1)) / #utils
+  for i = 1, #utils do
+    local u = utils[i]
+    draw_btn(u[1], pad_x + (i - 1) * (u_w + u_gap), row2_y, u_w, row2_h, u[2], u[3], u[4], u[5], u[6])
+  end
+
+  love.graphics.setColor(1, 1, 1, 1)
+  love.graphics.setFont(prev_f)
+  love.graphics.pop()
+end
+
+local function set_perf_hud(v)
+  perf_hud_on = not not v
+  if G and G.SETTINGS then G.SETTINGS.mobile_perf_hud = perf_hud_on end
 end
 
 function M.show_toast(msg, duration_sec)
@@ -253,6 +542,9 @@ local function draw_native_overlays()
     love.graphics.setFont(prev_f)
     love.graphics.pop()
   end
+
+  -- Foldable Tabletop Hover Control Deck / Re-enter pill
+  draw_tabletop_deck(w, h)
 end
 
 -- ---------------------------------------------------------------------------
@@ -345,6 +637,7 @@ if G then
     if G.SETTINGS.mobile_haptics == nil then G.SETTINGS.mobile_haptics = true end
     if G.SETTINGS.mobile_swipe_actions == nil then G.SETTINGS.mobile_swipe_actions = true end
     if G.SETTINGS.mobile_confirm_sell == nil then G.SETTINGS.mobile_confirm_sell = true end
+    if G.SETTINGS.mobile_tabletop == nil then G.SETTINGS.mobile_tabletop = true end
     if G.SETTINGS.mobile_perf_hud == nil then G.SETTINGS.mobile_perf_hud = flags.perf_hud or false end
     if G.SETTINGS.mobile_render_cap == nil then G.SETTINGS.mobile_render_cap = IS_ANDROID and 960 or 0 end
     perf_hud_on = flags.perf_hud or (G.SETTINGS.mobile_perf_hud == true)
@@ -807,6 +1100,12 @@ do
       set_perf_hud(val)
       if G.save_settings then pcall(G.save_settings, G) end
     end
+
+    G.FUNCS.mob_toggle_tabletop = function(val)
+      if not val then M.fold.dismissed = false end
+      love.resize(love.graphics.getDimensions())
+      if G.save_settings then pcall(G.save_settings, G) end
+    end
   end
 
   -- Add dedicated 「移动 / Mobile」 tab inside Balatro's native Settings modal
@@ -856,6 +1155,12 @@ do
               ref_table = G.SETTINGS,
               ref_value = 'mobile_haptics',
               callback = G.FUNCS.mob_toggle_haptics,
+            }),
+            create_toggle({
+              label = is_zh and '折叠悬停' or 'Tabletop Hover',
+              ref_table = G.SETTINGS,
+              ref_value = 'mobile_tabletop',
+              callback = G.FUNCS.mob_toggle_tabletop,
             }),
             create_toggle({
               label = is_zh and '显示性能信息' or 'Performance HUD',
@@ -1784,13 +2089,14 @@ do
           local top_avail = math.max(10, top_right - play_left)
           G.jokers.T.w = math.min(4.9 * G.CARD_W, top_avail * 0.66)
           G.jokers.T.x = play_left
-          G.jokers.T.y = 0
+          -- Slightly lift top row on square foldable inner screens with extra vertical room
+          G.jokers.T.y = (is_square_or_portrait and G.ROOM and G.ROOM.T.y > 1.5 and not is_tabletop_active()) and -0.35 or 0
         end
         if G.consumeables and G.consumeables.T and G.jokers and G.jokers.T then
           local top_right = G.TILE_W - 0.5 - eff_right_shift
           G.consumeables.T.w = math.min(2.3 * G.CARD_W, math.max(2.0 * G.CARD_W, top_right - (G.jokers.T.x + G.jokers.T.w) - 0.2))
           G.consumeables.T.x = G.jokers.T.x + G.jokers.T.w + 0.2
-          G.consumeables.T.y = 0
+          G.consumeables.T.y = G.jokers.T.y
         end
         if G.discard and G.discard.T and G.jokers and G.jokers.T then
           G.discard.T.x = G.jokers.T.x + G.jokers.T.w / 2 + 0.3 + 15
@@ -1827,10 +2133,13 @@ do
     sync_cards_scale(mobile_mode and MOBILE_CARD_VISUAL_SCALE or DESKTOP_CARD_VISUAL_SCALE)
   end
 
-  -- Resize handler: adaptive render canvas + 1/3-res background canvas + foldable square screen support
+  -- Resize handler: adaptive render canvas + 1/3-res background canvas + foldable square & tabletop hover support
   function love.resize(w, h)
     if not w or not h or w <= 0 or h <= 0 then return end
     if not G or not G.window_prev then return end
+
+    local _, _, vp_w, vp_h = get_game_viewport()
+    w, h = vp_w, vp_h
 
     G.__mob_win_w = w
     G.__mob_win_h = h
@@ -1838,9 +2147,10 @@ do
     local ratio = w / h
     local mobile_wide = is_mobile_mode() and ratio > 1.80
     local mobile_narrow = (ratio < G.window_prev.orig_ratio) and (is_mobile_mode() or w <= 900)
+    local is_square_fold = is_mobile_mode() and ratio <= 1.25 and not is_tabletop_active()
 
     if ratio < G.window_prev.orig_ratio then
-      local fit_factor = mobile_narrow and (22.0 / 21.15) or 1
+      local fit_factor = is_square_fold and (22.5 / 21.15) or (mobile_narrow and (22.0 / 21.15) or 1)
       G.TILESCALE = G.window_prev.orig_scale * fit_factor * w / G.window_prev.w
     else
       local fit_factor = mobile_wide and (12.9 / 12.55) or 1
@@ -2260,7 +2570,7 @@ do
     if G.OVERLAY_TUTORIAL and not G.OVERLAY_MENU then G.under_overlay = true end
 
     local lg = love.graphics
-    local win_w, win_h = lg.getDimensions()
+    local _, _, win_w, win_h = get_game_viewport()
     local cscale = G.CANV_SCALE or 1
     local bg_canv = G.__mob_bg_canvas
 
@@ -2637,6 +2947,27 @@ do
 
   local raw_mp = love.mousepressed
   function love.mousepressed(x, y, button, istouch)
+    if button == 1 then
+      -- Re-enter Tabletop Hover Mode if user taps the top-right pill
+      if M._tabletop_reenter_rect and hit_rect(x, y, M._tabletop_reenter_rect) then
+        tabletop_pressed_id = '__reenter__'
+        M.set_fold_state({ dismissed = false })
+        M.haptic(0.014)
+        return
+      end
+      -- Intercept lower-half Tabletop Control Deck taps cleanly (no leak into upper canvas)
+      if is_tabletop_active() and y >= M.fold.top then
+        tabletop_pressed_id = nil
+        for i = 1, #M._tabletop_buttons do
+          local btn = M._tabletop_buttons[i]
+          if hit_rect(x, y, btn) then
+            if btn.enabled then tabletop_pressed_id = btn.id end
+            break
+          end
+        end
+        return
+      end
+    end
     if button == 1 and is_mobile_mode() then
       local now = (love.timer and love.timer.getTime()) or 0
       long_press.active = true
@@ -2675,6 +3006,23 @@ do
 
   local raw_mr = love.mousereleased
   function love.mousereleased(x, y, button, istouch)
+    if button == 1 and tabletop_pressed_id ~= nil then
+      local pid = tabletop_pressed_id
+      tabletop_pressed_id = nil
+      if pid ~= '__reenter__' then
+        for i = 1, #M._tabletop_buttons do
+          local btn = M._tabletop_buttons[i]
+          if btn.id == pid and btn.enabled and hit_rect(x, y, btn) then
+            trigger_tabletop_action(pid)
+            break
+          end
+        end
+      end
+      return
+    end
+    if button == 1 and is_tabletop_active() and y >= M.fold.top then
+      return
+    end
     if button == 1 and swipe_state.active then
       update_swipe(x, y)
       local now = (love.timer and love.timer.getTime()) or 0
@@ -2734,10 +3082,11 @@ do
     if raw_kp then return raw_kp(key, scancode, isrepeat) end
   end
 
-  -- Intercept update for long-press inspection & timing telemetry
+  -- Intercept update for foldable posture polling, long-press inspection & timing telemetry
   local raw_update = love.update
   function love.update(dt)
     local t0 = love.timer.getTime()
+    poll_fold_state(t0)
     if raw_update then raw_update(dt) end
     if long_press.active and not long_press.triggered and is_mobile_mode() then
       if (t0 - long_press.start_time) >= 0.32 then
