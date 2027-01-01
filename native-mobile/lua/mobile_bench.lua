@@ -551,6 +551,16 @@ function B.attach(mob)
             blockedCount = blocks_after,
             soldOnFirstTap = dummy_called,
           }
+          -- Regression test for engine/controller.lua:322 nil target crash
+          local ok_ctrl, err_ctrl = pcall(function()
+            G.CONTROLLER.cursor_down.target = nil
+            G.CONTROLLER.cursor_down.handled = false
+            G.CONTROLLER:update(0.016)
+          end)
+          results.interactions.controller_nil_target_guard = {
+            pass = (ok_ctrl == true and G.CONTROLLER.cursor_down.handled == true),
+            error = (not ok_ctrl) and tostring(err_ctrl) or nil,
+          }
           next_stage('test_swipe_discard')
         end
 

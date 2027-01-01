@@ -1432,6 +1432,10 @@ do
       end
 
       local ret = raw_L_press(self, x, y)
+      if self.cursor_down and (not self.cursor_down.target or not self.cursor_down.target.states) then
+        self.cursor_down.target = nil
+        self.cursor_down.handled = true
+      end
       local target = self.cursor_down and self.cursor_down.target
 
       if is_mobile_mode() and G and G.deck_preview and not G.OVERLAY_MENU then
@@ -1446,6 +1450,28 @@ do
         ATB_CLEAR_PINNED_TOOLTIP()
       end
       return ret
+    end
+  end
+
+  -- Defense-in-depth: never let nil/removed controller targets crash engine/controller.lua:322
+  if Controller and type(Controller.update) == 'function' then
+    local raw_controller_update = Controller.update
+    function Controller:update(dt)
+      if self.cursor_down and not self.cursor_down.handled
+         and (not self.cursor_down.target or not self.cursor_down.target.states or self.cursor_down.target.REMOVED) then
+        self.cursor_down.target = nil
+        self.cursor_down.handled = true
+      end
+      if self.clicked and not self.clicked.handled
+         and (not self.clicked.target or self.clicked.target.REMOVED) then
+        self.clicked.target = nil
+        self.clicked.handled = true
+      end
+      if self.dragging and self.dragging.target
+         and (self.dragging.target.REMOVED or not self.dragging.target.states) then
+        self.dragging.target = nil
+      end
+      return raw_controller_update(self, dt)
     end
   end
 
@@ -3199,6 +3225,28 @@ do
     if raw_mm then return raw_mm(x, y, dx, dy, istouch) end
   end
 
+  local function cancel_controller_press()
+    local c = G and G.CONTROLLER
+    if not c then return end
+    c.L_cursor_queue = nil
+    c.is_cursor_down = false
+    if c.dragging and c.dragging.target then
+      local dt = c.dragging.target
+      if type(dt.stop_drag) == 'function' then pcall(dt.stop_drag, dt) end
+      if dt.states and dt.states.drag then dt.states.drag.is = false end
+      c.dragging.target = nil
+      c.dragging.handled = true
+    end
+    if c.cursor_down then
+      c.cursor_down.target = nil
+      c.cursor_down.handled = true
+    end
+    if c.cursor_up then
+      c.cursor_up.target = nil
+      c.cursor_up.handled = true
+    end
+  end
+
   local raw_mr = love.mousereleased
   function love.mousereleased(x, y, button, istouch)
     if button == 1 and tabletop_pressed_id ~= nil then
@@ -3231,12 +3279,7 @@ do
       if ready and dir then
         long_press.active = false
         long_press.triggered = false
-        if G and G.CONTROLLER then
-          G.CONTROLLER.L_cursor_queue = nil
-          G.CONTROLLER.is_cursor_down = false
-          G.CONTROLLER.dragging.target = nil
-          if G.CONTROLLER.cursor_down then G.CONTROLLER.cursor_down.target = nil end
-        end
+        cancel_controller_press()
         if dir == 'play' and G.FUNCS and G.FUNCS.play_cards_from_highlighted then
           M.stats.swipe_play_count = M.stats.swipe_play_count + 1
           M.haptic(0.024)
@@ -3253,12 +3296,7 @@ do
       -- Suppress accidental card click/buy after a long-press inspect
       long_press.active = false
       long_press.triggered = false
-      if G and G.CONTROLLER then
-        G.CONTROLLER.L_cursor_queue = nil
-        G.CONTROLLER.is_cursor_down = false
-        G.CONTROLLER.dragging.target = nil
-        if G.CONTROLLER.cursor_down then G.CONTROLLER.cursor_down.target = nil end
-      end
+      cancel_controller_press()
       return
     end
     long_press.active = false
