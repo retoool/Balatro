@@ -9,6 +9,8 @@ on:
 jobs:
   build-native-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout Balatro repository
         uses: actions/checkout@v4
@@ -54,3 +56,22 @@ jobs:
           name: Balatro-v1.0.0-Android
           path: dist-apk/Balatro-v1.0.0.apk
           if-no-files-found: error
+
+      - name: Publish Direct APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="native-mobile-latest"
+          TITLE="Balatro Mobile v1.0.0 (Latest)"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES="Automated native LÖVE 11.5 + LuaJIT Android build from branch \`feat/native-love-mobile\` (\`${SHORT_SHA}\`).\n\nDirect APK download: **Balatro-v1.0.0.apk** (no unzip needed)."
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-apk/Balatro-v1.0.0.apk --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$(printf '%b' "$NOTES")" --prerelease
+          else
+            gh release create "$TAG" dist-apk/Balatro-v1.0.0.apk --title "$TITLE" --notes "$(printf '%b' "$NOTES")" --prerelease
+          fi
