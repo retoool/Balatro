@@ -97,9 +97,11 @@ jobs:
             adb logcat -c
             adb shell am start -W -n com.balatro.native_mobile/.BalatroActivity
             sleep 12
-            PID=$(adb shell pidof com.balatro.native_mobile || true)
+            PID=$(adb shell pidof com.balatro.native_mobile | tr -d '\r\n' || true)
             echo "App PID after launch: '$PID'"
             adb logcat -d > emu-shots/adb_logcat.txt
+            adb shell screencap -p /sdcard/emu_01_title.png || true
+            adb pull /sdcard/emu_01_title.png emu-shots/emu_01_title.png || true
             if [ -z "$PID" ]; then
               echo "ERROR: App process died after launch!"
               tail -n 120 emu-shots/adb_logcat.txt
@@ -110,22 +112,19 @@ jobs:
               grep -nE -C 5 "FATAL EXCEPTION|Oops! Something went wrong|AndroidRuntime" emu-shots/adb_logcat.txt || true
               exit 1
             fi
-            adb shell screencap -p /sdcard/emu_01_title.png
-            adb pull /sdcard/emu_01_title.png emu-shots/emu_01_title.png
-            # Verify screen dimensions & tap PLAY area
-            SIZE=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -n 1)
-            W=$(echo "$SIZE" | cut -dx -f1)
-            H=$(echo "$SIZE" | cut -dx -f2)
+            SIZE=$(adb shell wm size | tr -d '\r' | grep -oE '[0-9]+x[0-9]+' | tail -n 1)
+            W=$(echo "$SIZE" | cut -dx -f1 | tr -d ' \r\n')
+            H=$(echo "$SIZE" | cut -dx -f2 | tr -d ' \r\n')
             echo "Emulator wm size: ${W}x${H}"
             if [ "$W" -lt "$H" ]; then
               TMP=$W; W=$H; H=$TMP
             fi
             adb shell input tap $((W / 4)) $((H * 85 / 100))
             sleep 5
-            PID2=$(adb shell pidof com.balatro.native_mobile || true)
+            PID2=$(adb shell pidof com.balatro.native_mobile | tr -d '\r\n' || true)
             echo "App PID after tap: '$PID2'"
-            adb shell screencap -p /sdcard/emu_02_after_tap.png
-            adb pull /sdcard/emu_02_after_tap.png emu-shots/emu_02_after_tap.png
+            adb shell screencap -p /sdcard/emu_02_after_tap.png || true
+            adb pull /sdcard/emu_02_after_tap.png emu-shots/emu_02_after_tap.png || true
             adb logcat -d > emu-shots/adb_logcat.txt
             if [ -z "$PID2" ]; then
               echo "ERROR: App process died after tap!"
@@ -139,6 +138,25 @@ jobs:
         with:
           name: android-emulator-verification
           path: emu-shots/
+
+      - name: Publish Diagnostic Bundle on Failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="native-emu-debug"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$TAG"
+          FILES=$(ls emu-shots/* 2>/dev/null || true)
+          if [ -n "$FILES" ]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" $FILES --clobber
+            else
+              gh release create "$TAG" $FILES --title "Emulator Debug" --notes "Latest failure logs" --prerelease
+            fi
+          fi
 
       - name: Verify All 4 Screen Quadrants Are Rendered (No Black / Half-Black Screen)
         run: node native-mobile/scripts/verify_android_screenshots.mjs emu-shots/emu_01_title.png emu-shots/emu_02_after_tap.png
