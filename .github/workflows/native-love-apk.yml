@@ -48,6 +48,15 @@ jobs:
           mkdir -p dist-apk
           cp love-android/app/build/outputs/apk/embedNoRecord/debug/app-embed-noRecord-debug.apk dist-apk/Balatro-v1.0.0.apk
 
+      - name: Verify Fixed Debug Signing Certificate
+        run: |
+          CERT_OUT=$(keytool -printcert -jarfile dist-apk/Balatro-v1.0.0.apk 2>&1 || true)
+          echo "$CERT_OUT"
+          if ! echo "$CERT_OUT" | grep -q "CN=Balatro Mobile Debug"; then
+            echo "ERROR: APK was NOT signed with fixed balatro-debug.p12 keystore!"
+            exit 1
+          fi
+
       - name: Upload Native APK Artifact
         uses: actions/upload-artifact@v4
         with:

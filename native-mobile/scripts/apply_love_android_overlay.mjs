@@ -43,16 +43,19 @@ console.log('==> Applied android-overlay ->', LOVE_DIR);
 // 3. Adaptive + mipmap + round + love.png icons are bundled directly in android-overlay/app/src/embed/res/
 console.log('==> Launcher icon suite included via android-overlay (mdpi..xxxhdpi + round + adaptive v26)');
 
-// 4. Patch gradle.properties in love-android
+// 4. Patch gradle.properties in love-android (monotonic versionCode for overwrite-install)
 const gpPath = path.join(LOVE_DIR, 'gradle.properties');
 let gp = fs.existsSync(gpPath) ? fs.readFileSync(gpPath, 'utf8') : '';
+const runNum = parseInt(process.env.GITHUB_RUN_NUMBER || '1', 10);
+const versionCode = String(100 + (Number.isFinite(runNum) && runNum > 0 ? runNum : 1));
 const props = {
   'app.application_id': 'com.balatro.native_mobile',
   'app.name': 'Balatro',
-  'app.version_code': '1',
+  'app.version_code': versionCode,
   'app.version_name': '1.0.0',
   'app.orientation': 'fullUser',
 };
+console.log(`==> Using app.version_code=${versionCode}`);
 for (const [k, v] of Object.entries(props)) {
   const re = new RegExp(`^${k.replace(/\./g, '\\.')}\\s*=.*$`, 'm');
   if (re.test(gp)) gp = gp.replace(re, `${k}=${v}`);
@@ -63,11 +66,30 @@ gp = gp.replace(/^app\.name_byte_array\s*=.*$/m, '');
 fs.writeFileSync(gpPath, gp.trim() + '\n', 'utf8');
 console.log('==> Patched gradle.properties');
 
-// 5. Bump minSdk to 21 (androidx.window 1.2.0 requires >= 19) & inject window-java + kotlin-bom + Java 8 compileOptions
+// 5. Fixed debug signing keystore + minSdk 21 + window-java + kotlin-bom + Java 8 compileOptions
+const keystorePath = path.join(LOVE_DIR, 'app', 'balatro-debug.p12');
+if (!fs.existsSync(keystorePath)) {
+  throw new Error(`Missing fixed debug keystore after overlay copy: ${keystorePath}`);
+}
 const appGradlePath = path.join(LOVE_DIR, 'app', 'build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
   gradle = gradle.replace(/\bminSdk\s+\d+\b/, 'minSdk 21');
+  if (!gradle.includes('balatro-debug.p12')) {
+    gradle = gradle.replace(
+      /android\s*\{/,
+      `android {
+    signingConfigs {
+        debug {
+            storeFile file('balatro-debug.p12')
+            storeType 'PKCS12'
+            storePassword 'android'
+            keyAlias 'balatrodebug'
+            keyPassword 'android'
+        }
+    }`
+    );
+  }
   if (!gradle.includes('compileOptions')) {
     gradle = gradle.replace(
       /android\s*\{/,
