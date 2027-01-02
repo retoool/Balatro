@@ -1766,6 +1766,40 @@ do
       return json_encode(payload), summary
     end
 
+    local function profile_has_progress(prof_tbl, slot)
+      if type(prof_tbl) == 'table' and type(prof_tbl.career_stats) == 'table' then
+        local cs = prof_tbl.career_stats
+        if (tonumber(cs.c_hands_played) or 0) > 0
+           or (tonumber(cs.c_rounds) or 0) > 0
+           or (tonumber(cs.c_wins) or 0) > 0
+           or (tonumber(cs.c_losses) or 0) > 0 then
+          return true
+        end
+      end
+      if slot and love.filesystem and love.filesystem.getInfo then
+        if love.filesystem.getInfo(tostring(slot) .. '/save.jkr') then
+          return true
+        end
+      end
+      return false
+    end
+
+    local function sync_tutorial_complete_for_progress(has_prog)
+      if not has_prog or not G or not G.SETTINGS then return end
+      local changed = (not G.SETTINGS.tutorial_complete)
+      G.SETTINGS.tutorial_complete = true
+      G.SETTINGS.tutorial_progress = nil
+      if G.MAIN_MENU_UI and type(G.MAIN_MENU_UI.get_UIE_by_ID) == 'function' then
+        local play_btn = G.MAIN_MENU_UI:get_UIE_by_ID('main_menu_play')
+        if play_btn and play_btn.config and play_btn.config.button == 'start_run' then
+          play_btn.config.button = 'setup_run'
+        end
+      end
+      if changed and type(G.save_settings) == 'function' then
+        pcall(G.save_settings, G)
+      end
+    end
+
     function M.import_profile_json(slot, json_text)
       slot = tonumber(slot)
       if not is_valid_slot(slot) then return false, 'invalid slot' end
@@ -1871,9 +1905,26 @@ do
         end
       end
 
+      -- Auto-skip beginner tutorial when importing a progressed save or active run
+      local has_prog = (validated['save.jkr'] ~= nil) or profile_has_progress(decoded_prof, slot)
+      sync_tutorial_complete_for_progress(has_prog)
+
       local s = M.get_profile_summary(slot)
       local info = string.format('P%d (%dW/%dL%s)', slot, s.wins, s.losses, s.has_run and ', run' or '')
       return true, info
+    end
+
+    if Game and type(Game.load_profile) == 'function' then
+      local raw_load_profile = Game.load_profile
+      function Game:load_profile(_profile, ...)
+        local ret = raw_load_profile(self, _profile, ...)
+        local slot = _profile or (self.SETTINGS and self.SETTINGS.profile) or 1
+        local p = self.PROFILES and self.PROFILES[slot]
+        if profile_has_progress(p, slot) then
+          sync_tutorial_complete_for_progress(true)
+        end
+        return ret
+      end
     end
 
     local function set_io_status(msg, is_err)
