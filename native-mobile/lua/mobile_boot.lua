@@ -1446,6 +1446,734 @@ do
     end
   end
 
+  -- -------------------------------------------------------------------------
+  -- Per-Profile (P1 / P2 / P3) Save Export & Import (File SAF + Clipboard)
+  -- -------------------------------------------------------------------------
+  do
+    local SAVE_FILE_NAMES = { 'profile.jkr', 'meta.jkr', 'save.jkr', 'unlock_notify.jkr' }
+    local save_io_nonce = 0
+    local last_save_io_poll = -1
+    M._save_io_status = ''
+    M._save_io_status_err = false
+
+    local function utf8_from_cp(cp)
+      if cp <= 0x7F then
+        return string.char(cp)
+      elseif cp <= 0x7FF then
+        return string.char(0xC0 + math.floor(cp / 0x40), 0x80 + (cp % 0x40))
+      elseif cp <= 0xFFFF then
+        return string.char(
+          0xE0 + math.floor(cp / 0x1000),
+          0x80 + (math.floor(cp / 0x40) % 0x40),
+          0x80 + (cp % 0x40)
+        )
+      elseif cp <= 0x10FFFF then
+        return string.char(
+          0xF0 + math.floor(cp / 0x40000),
+          0x80 + (math.floor(cp / 0x1000) % 0x40),
+          0x80 + (math.floor(cp / 0x40) % 0x40),
+          0x80 + (cp % 0x40)
+        )
+      end
+      return '?'
+    end
+
+    local function json_escape_str(s)
+      s = tostring(s)
+      s = s:gsub('\\', '\\\\')
+        :gsub('"', '\\"')
+        :gsub('\b', '\\b')
+        :gsub('\f', '\\f')
+        :gsub('\n', '\\n')
+        :gsub('\r', '\\r')
+        :gsub('\t', '\\t')
+      s = s:gsub('[%z\1-\31]', function(c)
+        return string.format('\\u%04x', string.byte(c))
+      end)
+      return '"' .. s .. '"'
+    end
+
+    local function json_encode(v)
+      local tv = type(v)
+      if v == nil then
+        return 'null'
+      elseif tv == 'boolean' then
+        return v and 'true' or 'false'
+      elseif tv == 'number' then
+        if v ~= v or v == math.huge or v == -math.huge then return 'null' end
+        return string.format('%.15g', v)
+      elseif tv == 'string' then
+        return json_escape_str(v)
+      elseif tv == 'table' then
+        local is_arr = true
+        local max_i = 0
+        local count = 0
+        for k, _ in pairs(v) do
+          count = count + 1
+          if type(k) ~= 'number' or k < 1 or math.floor(k) ~= k then
+            is_arr = false
+            break
+          end
+          if k > max_i then max_i = k end
+        end
+        if is_arr and count > 0 and max_i == count then
+          local parts = {}
+          for i = 1, max_i do parts[i] = json_encode(v[i]) end
+          return '[' .. table.concat(parts, ',') .. ']'
+        end
+        local parts = {}
+        local idx = 0
+        for k, val in pairs(v) do
+          idx = idx + 1
+          parts[idx] = json_escape_str(k) .. ':' .. json_encode(val)
+        end
+        return '{' .. table.concat(parts, ',') .. '}'
+      end
+      return 'null'
+    end
+
+    local function json_decode(str)
+      if type(str) ~= 'string' then return nil, 'not a string' end
+      local len = #str
+      local pos = 1
+      local function skip_ws()
+        while pos <= len do
+          local b = str:byte(pos)
+          if b == 32 or b == 9 or b == 10 or b == 13 then pos = pos + 1 else break end
+        end
+      end
+      local parse_val
+      local function parse_str()
+        pos = pos + 1 -- skip opening "
+        local out = {}
+        local oidx = 0
+        local start = pos
+        while pos <= len do
+          local b = str:byte(pos)
+          if b == 34 then -- "
+            if pos > start then oidx = oidx + 1; out[oidx] = str:sub(start, pos - 1) end
+            pos = pos + 1
+            return table.concat(out)
+          elseif b == 92 then -- \
+            if pos > start then oidx = oidx + 1; out[oidx] = str:sub(start, pos - 1) end
+            pos = pos + 1
+            local esc = str:sub(pos, pos)
+            if esc == '"' or esc == '\\' or esc == '/' then
+              oidx = oidx + 1; out[oidx] = esc
+            elseif esc == 'b' then oidx = oidx + 1; out[oidx] = '\b'
+            elseif esc == 'f' then oidx = oidx + 1; out[oidx] = '\f'
+            elseif esc == 'n' then oidx = oidx + 1; out[oidx] = '\n'
+            elseif esc == 'r' then oidx = oidx + 1; out[oidx] = '\r'
+            elseif esc == 't' then oidx = oidx + 1; out[oidx] = '\t'
+            elseif esc == 'u' then
+              local hex = str:sub(pos + 1, pos + 4)
+              local cp = tonumber(hex, 16)
+              if not cp then return nil, 'bad unicode escape' end
+              pos = pos + 4
+              if cp >= 0xD800 and cp <= 0xDBFF and str:sub(pos + 1, pos + 2) == '\\u' then
+                local low = tonumber(str:sub(pos + 3, pos + 6), 16)
+                if low and low >= 0xDC00 and low <= 0xDFFF then
+                  cp = 0x10000 + (cp - 0xD800) * 0x400 + (low - 0xDC00)
+                  pos = pos + 6
+                end
+              end
+              oidx = oidx + 1; out[oidx] = utf8_from_cp(cp)
+            else
+              return nil, 'invalid escape'
+            end
+            pos = pos + 1
+            start = pos
+          else
+            pos = pos + 1
+          end
+        end
+        return nil, 'unterminated string'
+      end
+      local function parse_num()
+        local s = str:match('^-?%d+%.?%d*[eE]?[+-]?%d*', pos)
+        if not s or #s == 0 then return nil, 'invalid number' end
+        local n = tonumber(s)
+        if not n then return nil, 'invalid number' end
+        pos = pos + #s
+        return n
+      end
+      local function parse_arr()
+        pos = pos + 1
+        local arr = {}
+        local idx = 0
+        skip_ws()
+        if str:byte(pos) == 93 then pos = pos + 1; return arr end
+        while pos <= len do
+          local v, err = parse_val()
+          if err then return nil, err end
+          idx = idx + 1; arr[idx] = v
+          skip_ws()
+          local ch = str:byte(pos)
+          if ch == 44 then pos = pos + 1
+          elseif ch == 93 then pos = pos + 1; return arr
+          else return nil, 'expected , or ]' end
+        end
+        return nil, 'unterminated array'
+      end
+      local function parse_obj()
+        pos = pos + 1
+        local obj = {}
+        skip_ws()
+        if str:byte(pos) == 125 then pos = pos + 1; return obj end
+        while pos <= len do
+          skip_ws()
+          if str:byte(pos) ~= 34 then return nil, 'expected string key' end
+          local k, kerr = parse_str()
+          if kerr then return nil, kerr end
+          skip_ws()
+          if str:byte(pos) ~= 58 then return nil, 'expected :' end
+          pos = pos + 1
+          local v, verr = parse_val()
+          if verr then return nil, verr end
+          obj[k] = v
+          skip_ws()
+          local ch = str:byte(pos)
+          if ch == 44 then pos = pos + 1
+          elseif ch == 125 then pos = pos + 1; return obj
+          else return nil, 'expected , or }' end
+        end
+        return nil, 'unterminated object'
+      end
+      parse_val = function()
+        skip_ws()
+        local b = str:byte(pos)
+        if b == 34 then return parse_str()
+        elseif b == 123 then return parse_obj()
+        elseif b == 91 then return parse_arr()
+        elseif b == 116 and str:sub(pos, pos + 3) == 'true' then pos = pos + 4; return true
+        elseif b == 102 and str:sub(pos, pos + 4) == 'false' then pos = pos + 5; return false
+        elseif b == 110 and str:sub(pos, pos + 3) == 'null' then pos = pos + 4; return nil
+        elseif b == 45 or (b and b >= 48 and b <= 57) then return parse_num()
+        end
+        return nil, 'unexpected token at ' .. pos
+      end
+      local val, err = parse_val()
+      if err then return nil, err end
+      return val, nil
+    end
+
+    local function is_valid_slot(slot)
+      return type(slot) == 'number' and (slot == 1 or slot == 2 or slot == 3)
+    end
+
+    local function decode_jkr_to_table(raw_bytes)
+      if type(raw_bytes) ~= 'string' or #raw_bytes == 0 then return nil, nil, 'empty file' end
+      local lua_str = raw_bytes
+      local compressed = raw_bytes
+      if lua_str:sub(1, 6) ~= 'return' then
+        local ok_d, dec = pcall(love.data.decompress, 'string', 'deflate', raw_bytes)
+        if not ok_d or type(dec) ~= 'string' then
+          return nil, nil, 'deflate decompress failed'
+        end
+        lua_str = dec
+      else
+        compressed = love.data.compress('string', 'deflate', raw_bytes, 1)
+      end
+      if lua_str:sub(1, 6) ~= 'return' then
+        return nil, nil, 'missing return header'
+      end
+      local ok_u, tbl = pcall(STR_UNPACK, lua_str)
+      if not ok_u or type(tbl) ~= 'table' then
+        return nil, nil, 'invalid lua table'
+      end
+      return tbl, compressed, nil
+    end
+
+    function M.get_profile_summary(slot)
+      slot = tonumber(slot) or 1
+      if not is_valid_slot(slot) then return { slot = slot, exists = false } end
+      local prefix = slot .. '/'
+      local has_prof = love.filesystem.getInfo(prefix .. 'profile.jkr') ~= nil
+      local has_meta = love.filesystem.getInfo(prefix .. 'meta.jkr') ~= nil
+      local has_run = love.filesystem.getInfo(prefix .. 'save.jkr') ~= nil
+      local exists = has_prof or has_meta or has_run
+      local summary = {
+        slot = slot,
+        exists = exists,
+        name = 'P' .. slot,
+        wins = 0,
+        losses = 0,
+        hands = 0,
+        has_run = has_run,
+        has_meta = has_meta,
+      }
+      if has_prof then
+        local raw = love.filesystem.read(prefix .. 'profile.jkr')
+        local tbl = raw and decode_jkr_to_table(raw) or nil
+        if tbl then
+          if type(tbl.name) == 'string' and tbl.name ~= '' then summary.name = tbl.name end
+          if tbl.career_stats then
+            summary.wins = tonumber(tbl.career_stats.c_wins) or 0
+            summary.losses = tonumber(tbl.career_stats.c_losses) or 0
+            summary.hands = tonumber(tbl.career_stats.c_hands_played) or 0
+          end
+        end
+      elseif G and G.PROFILES and G.PROFILES[slot] and G.PROFILES[slot].career_stats and slot == (G.SETTINGS and G.SETTINGS.profile) then
+        summary.exists = true
+        summary.wins = tonumber(G.PROFILES[slot].career_stats.c_wins) or 0
+        summary.losses = tonumber(G.PROFILES[slot].career_stats.c_losses) or 0
+        summary.hands = tonumber(G.PROFILES[slot].career_stats.c_hands_played) or 0
+      end
+      return summary
+    end
+
+    function M.export_profile_json(slot)
+      slot = tonumber(slot)
+      if not is_valid_slot(slot) then return nil, 'invalid slot' end
+      if G and G.PROFILES and G.PROFILES[slot] and slot == (G.SETTINGS and G.SETTINGS.profile) and type(compress_and_save) == 'function' then
+        if not love.filesystem.getInfo(tostring(slot)) then
+          love.filesystem.createDirectory(tostring(slot))
+        end
+        pcall(compress_and_save, slot .. '/profile.jkr', G.PROFILES[slot])
+      end
+      local prefix = slot .. '/'
+      local files = {}
+      local count = 0
+      for i = 1, #SAVE_FILE_NAMES do
+        local fname = SAVE_FILE_NAMES[i]
+        local path = prefix .. fname
+        if love.filesystem.getInfo(path) then
+          local raw = love.filesystem.read(path)
+          if type(raw) == 'string' and #raw > 0 then
+            files[fname] = love.data.encode('string', 'base64', raw)
+            count = count + 1
+          end
+        end
+      end
+      if count == 0 then return nil, 'empty' end
+      local summary = M.get_profile_summary(slot)
+      local payload = {
+        format = 'balatro_profile_v1',
+        version = 1,
+        slot = slot,
+        source = IS_ANDROID and 'android' or 'desktop',
+        profile_name = summary.name or ('P' .. slot),
+        exported_at = os.date('!%Y-%m-%dT%H:%M:%SZ'),
+        stats = {
+          name = summary.name,
+          c_wins = summary.wins,
+          c_losses = summary.losses,
+          c_hands_played = summary.hands,
+          has_active_run = summary.has_run,
+        },
+        files = files,
+      }
+      return json_encode(payload), summary
+    end
+
+    function M.import_profile_json(slot, json_text)
+      slot = tonumber(slot)
+      if not is_valid_slot(slot) then return false, 'invalid slot' end
+      if type(json_text) ~= 'string' or #json_text == 0 then return false, 'empty input' end
+      local trimmed = json_text:match('^%s*(.-)%s*$')
+      if not trimmed or trimmed:sub(1, 1) ~= '{' then return false, 'not json' end
+
+      local obj, jerr = json_decode(trimmed)
+      if not obj or type(obj) ~= 'table' then return false, 'bad json: ' .. tostring(jerr) end
+
+      local raw_files = {}
+      if obj.format == 'balatro_profile_v1' and type(obj.files) == 'table' then
+        for i = 1, #SAVE_FILE_NAMES do
+          local fname = SAVE_FILE_NAMES[i]
+          local b64 = obj.files[fname]
+          if type(b64) == 'string' and #b64 > 0 then
+            local ok_b, decoded = pcall(love.data.decode, 'string', 'base64', b64)
+            if not ok_b or type(decoded) ~= 'string' then
+              return false, 'bad base64 in ' .. fname
+            end
+            raw_files[fname] = decoded
+          end
+        end
+      elseif obj.game_id == 'balatro' and type(obj.data) == 'table' then
+        -- Legacy main-branch web export format compatibility
+        local src_slot = nil
+        local preferred = tonumber(obj.slot)
+        local candidates = is_valid_slot(preferred) and { preferred, 1, 2, 3 } or { 1, 2, 3 }
+        for ci = 1, #candidates do
+          local cs = candidates[ci]
+          if type(obj.data[cs .. '/profile.jkr']) == 'string' or type(obj.data[cs .. '/meta.jkr']) == 'string' then
+            src_slot = cs
+            break
+          end
+        end
+        if not src_slot then return false, 'no profile data in web save' end
+        for i = 1, #SAVE_FILE_NAMES do
+          local fname = SAVE_FILE_NAMES[i]
+          local v = obj.data[src_slot .. '/' .. fname]
+          if type(v) == 'string' and #v > 0 then
+            raw_files[fname] = v
+          end
+        end
+      else
+        return false, 'unsupported save format'
+      end
+
+      if not raw_files['profile.jkr'] and not raw_files['meta.jkr'] then
+        return false, 'missing profile.jkr/meta.jkr'
+      end
+
+      -- Strict validation before writing anything
+      local validated = {}
+      local decoded_prof = nil
+      for i = 1, #SAVE_FILE_NAMES do
+        local fname = SAVE_FILE_NAMES[i]
+        local raw = raw_files[fname]
+        if raw then
+          if fname == 'unlock_notify.jkr' then
+            validated[fname] = raw
+          else
+            local tbl, comp, derr = decode_jkr_to_table(raw)
+            if not tbl or not comp then
+              return false, fname .. ': ' .. tostring(derr)
+            end
+            validated[fname] = comp
+            if fname == 'profile.jkr' then decoded_prof = tbl end
+          end
+        end
+      end
+
+      -- Write validated files into target slot
+      local dir = tostring(slot)
+      if not love.filesystem.getInfo(dir) then
+        love.filesystem.createDirectory(dir)
+      end
+      for fname, bytes in pairs(validated) do
+        local ok_w, err_w = love.filesystem.write(dir .. '/' .. fname, bytes)
+        if not ok_w then return false, 'write failed: ' .. tostring(err_w) end
+      end
+      -- Prevent stale active run bleed if imported bundle has no save.jkr
+      if not validated['save.jkr'] and love.filesystem.getInfo(dir .. '/save.jkr') then
+        pcall(love.filesystem.remove, dir .. '/save.jkr')
+      end
+
+      -- Live reload target profile
+      if G and G.PROFILES then
+        local active = (G.SETTINGS and G.SETTINGS.profile) or 1
+        if decoded_prof then
+          G.PROFILES[slot] = decoded_prof
+        end
+        if slot == active then
+          G.SAVED_GAME = nil
+          G.DISCOVER_TALLIES = nil
+          G.PROGRESS = nil
+          G.PROFILES[slot] = {}
+          if type(G.load_profile) == 'function' then pcall(G.load_profile, G, slot) end
+          if type(G.init_item_prototypes) == 'function' then pcall(G.init_item_prototypes, G) end
+          if G.STAGE == (G.STAGES and G.STAGES.RUN) and type(G.delete_run) == 'function' and type(G.main_menu) == 'function' then
+            pcall(G.delete_run, G)
+            pcall(G.main_menu, G)
+          end
+        end
+      end
+
+      local s = M.get_profile_summary(slot)
+      local info = string.format('P%d (%dW/%dL%s)', slot, s.wins, s.losses, s.has_run and ', run' or '')
+      return true, info
+    end
+
+    local function set_io_status(msg, is_err)
+      M._save_io_status = msg or ''
+      M._save_io_status_err = not not is_err
+    end
+
+    local function refresh_save_transfer_modal()
+      if G and G.OVERLAY_MENU and G.FUNCS and G.FUNCS.mob_open_save_transfer then
+        G.FUNCS.mob_open_save_transfer({ keep_status = true })
+      end
+    end
+
+    function M.request_export_profile(slot, mode)
+      local is_zh = ((G and G.SETTINGS and G.SETTINGS.language) == 'zh_CN' or (G and G.SETTINGS and G.SETTINGS.language) == 'zh_TW')
+      local json_str, info = M.export_profile_json(slot)
+      if not json_str then
+        set_io_status(is_zh and ('P' .. tostring(slot) .. ' 是空存档，无法导出') or ('P' .. tostring(slot) .. ' is empty'), true)
+        refresh_save_transfer_modal()
+        return false
+      end
+      if mode == 'clipboard' then
+        if love.system and love.system.setClipboardText then
+          love.system.setClipboardText(json_str)
+        end
+        set_io_status(is_zh and ('P' .. slot .. ' 已复制到剪贴板 (' .. #json_str .. 'B)') or ('P' .. slot .. ' copied (' .. #json_str .. 'B)'), false)
+        M.haptic(0.016)
+        refresh_save_transfer_modal()
+        return true
+      end
+      local fname = string.format('balatro_P%d_%s.json', slot, os.date('%Y%m%d_%H%M%S'))
+      if IS_ANDROID then
+        save_io_nonce = save_io_nonce + 1
+        local ok_d = love.filesystem.write('save_io_export_data.json', json_str)
+        local req = string.format('action=export\nslot=%d\nid=%d\nfilename=%s\n', slot, save_io_nonce, fname)
+        local ok_r = love.filesystem.write('save_io_req.txt', req)
+        if ok_d and ok_r then
+          set_io_status(is_zh and ('正在打开系统保存对话框 (P' .. slot .. ')...') or ('Opening Save dialog (P' .. slot .. ')...'), false)
+        else
+          set_io_status(is_zh and '写入导出请求失败' or 'Export request write failed', true)
+        end
+      else
+        if not love.filesystem.getInfo('exports') then love.filesystem.createDirectory('exports') end
+        local p1 = 'exports/' .. fname
+        local p2 = string.format('exports/balatro_P%d.json', slot)
+        local ok1 = love.filesystem.write(p1, json_str)
+        love.filesystem.write(p2, json_str)
+        if ok1 then
+          set_io_status(is_zh and ('已导出 ' .. p2) or ('Exported ' .. p2), false)
+        else
+          set_io_status(is_zh and '写入导出文件失败' or 'Failed writing export file', true)
+        end
+      end
+      M.haptic(0.016)
+      refresh_save_transfer_modal()
+      return true
+    end
+
+    function M.request_import_profile(slot, mode)
+      local is_zh = ((G and G.SETTINGS and G.SETTINGS.language) == 'zh_CN' or (G and G.SETTINGS and G.SETTINGS.language) == 'zh_TW')
+      if mode == 'clipboard' then
+        local txt = (love.system and love.system.getClipboardText) and love.system.getClipboardText() or ''
+        local ok, msg = M.import_profile_json(slot, txt)
+        if ok then
+          set_io_status(is_zh and ('P' .. slot .. ' 导入成功: ' .. tostring(msg)) or ('Imported ' .. tostring(msg)), false)
+        else
+          set_io_status(is_zh and ('P' .. slot .. ' 导入失败: ' .. tostring(msg)) or ('Import failed: ' .. tostring(msg)), true)
+        end
+        M.haptic(ok and 0.020 or 0.010)
+        refresh_save_transfer_modal()
+        return ok
+      end
+      if IS_ANDROID then
+        save_io_nonce = save_io_nonce + 1
+        local req = string.format('action=import\nslot=%d\nid=%d\nfilename=balatro_P%d.json\n', slot, save_io_nonce, slot)
+        local ok_r = love.filesystem.write('save_io_req.txt', req)
+        if ok_r then
+          set_io_status(is_zh and ('请选择 P' .. slot .. ' 存档 JSON 文件...') or ('Choose JSON file for P' .. slot .. '...'), false)
+        else
+          set_io_status(is_zh and '打开导入选择器失败' or 'Failed launching file picker', true)
+        end
+        M.haptic(0.016)
+        refresh_save_transfer_modal()
+        return ok_r
+      else
+        local candidates = {
+          string.format('exports/import_P%d.json', slot),
+          string.format('exports/balatro_P%d.json', slot),
+        }
+        local txt = nil
+        for i = 1, #candidates do
+          if love.filesystem.getInfo(candidates[i]) then
+            txt = love.filesystem.read(candidates[i])
+            if txt and #txt > 0 then break end
+          end
+        end
+        if not txt or #txt == 0 then
+          set_io_status(is_zh and ('未找到 exports/balatro_P' .. slot .. '.json') or ('Missing exports/balatro_P' .. slot .. '.json'), true)
+          refresh_save_transfer_modal()
+          return false
+        end
+        local ok, msg = M.import_profile_json(slot, txt)
+        if ok then
+          set_io_status(is_zh and ('P' .. slot .. ' 导入成功: ' .. tostring(msg)) or ('Imported ' .. tostring(msg)), false)
+        else
+          set_io_status(is_zh and ('P' .. slot .. ' 导入失败: ' .. tostring(msg)) or ('Import failed: ' .. tostring(msg)), true)
+        end
+        refresh_save_transfer_modal()
+        return ok
+      end
+    end
+
+    function M.poll_save_io_result(now)
+      if not IS_ANDROID then return end
+      if now - last_save_io_poll < 0.25 then return end
+      last_save_io_poll = now
+      if not love.filesystem.getInfo('save_io_res.txt') then return end
+      local txt = love.filesystem.read('save_io_res.txt')
+      pcall(love.filesystem.remove, 'save_io_res.txt')
+      if type(txt) ~= 'string' or #txt == 0 then return end
+      local kv = {}
+      for line in txt:gmatch('[^\r\n]+') do
+        local k, v = line:match('^([%w_]+)%s*=%s*(.*)$')
+        if k then kv[k] = v end
+      end
+      local status = kv.status or 'error'
+      local action = kv.action or ''
+      local slot = tonumber(kv.slot) or 1
+      local is_zh = ((G and G.SETTINGS and G.SETTINGS.language) == 'zh_CN' or (G and G.SETTINGS and G.SETTINGS.language) == 'zh_TW')
+      if status == 'cancel' then
+        set_io_status(is_zh and '已取消操作' or 'Cancelled', false)
+      elseif status ~= 'ok' then
+        set_io_status((is_zh and '操作失败: ' or 'Failed: ') .. tostring(kv.message or status), true)
+      elseif action == 'export' then
+        set_io_status(is_zh and ('P' .. slot .. ' 导出完成！') or ('P' .. slot .. ' exported!'), false)
+      elseif action == 'import' then
+        local data = love.filesystem.read('save_io_import_data.json')
+        pcall(love.filesystem.remove, 'save_io_import_data.json')
+        local ok, msg = M.import_profile_json(slot, data or '')
+        if ok then
+          set_io_status(is_zh and ('P' .. slot .. ' 导入成功: ' .. tostring(msg)) or ('Imported ' .. tostring(msg)), false)
+        else
+          set_io_status(is_zh and ('P' .. slot .. ' 导入失败: ' .. tostring(msg)) or ('Import failed: ' .. tostring(msg)), true)
+        end
+      end
+      refresh_save_transfer_modal()
+    end
+
+    local function build_save_transfer_box()
+      local lang = (G and G.SETTINGS and G.SETTINGS.language) or 'zh_CN'
+      local is_zh = (lang == 'zh_CN' or lang == 'zh_TW')
+      local active_slot = (G and G.SETTINGS and G.SETTINGS.profile) or 1
+      local rows = {}
+      rows[#rows + 1] = {
+        n = G.UIT.R,
+        config = { align = 'cm', padding = 0.08 },
+        nodes = {
+          { n = G.UIT.T, config = { text = is_zh and '配置导入 / 导出 (P1 / P2 / P3)' or 'Profile Save Transfer (P1 / P2 / P3)', scale = 0.48, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+        },
+      }
+      if M._save_io_status and M._save_io_status ~= '' then
+        rows[#rows + 1] = {
+          n = G.UIT.R,
+          config = { align = 'cm', padding = 0.06, r = 0.08, colour = M._save_io_status_err and G.C.RED or G.C.GREEN, minw = 7.4 },
+          nodes = {
+            { n = G.UIT.T, config = { text = M._save_io_status, scale = 0.34, colour = G.C.WHITE, shadow = true } },
+          },
+        }
+      end
+      for slot = 1, 3 do
+        local s = M.get_profile_summary(slot)
+        local tag_txt = (slot == active_slot) and (is_zh and ('P' .. slot .. ' 当前') or ('P' .. slot .. ' *')) or ('P' .. slot)
+        local detail_txt
+        if s.exists then
+          detail_txt = is_zh
+            and string.format('%d胜/%d负%s', s.wins, s.losses, s.has_run and '·续局' or '')
+            or string.format('%dW/%dL%s', s.wins, s.losses, s.has_run and '·Run' or '')
+        else
+          detail_txt = is_zh and '空存档' or 'Empty'
+        end
+        rows[#rows + 1] = {
+          n = G.UIT.R,
+          config = { align = 'cm', padding = 0.07, r = 0.1, colour = (slot == active_slot) and G.C.UI.BACKGROUND_LIGHT or G.C.BLACK, emboss = 0.04, minw = 8.4 },
+          nodes = {
+            {
+              n = G.UIT.C,
+              config = { align = 'cl', padding = 0.05, minw = 2.65 },
+              nodes = {
+                { n = G.UIT.R, config = { align = 'cl' }, nodes = { { n = G.UIT.T, config = { text = tag_txt, scale = 0.42, colour = (slot == active_slot) and G.C.GOLD or G.C.WHITE, shadow = true } } } },
+                { n = G.UIT.R, config = { align = 'cl' }, nodes = { { n = G.UIT.T, config = { text = detail_txt, scale = 0.30, colour = G.C.UI.TEXT_LIGHT } } } },
+              },
+            },
+            UIBox_button({ col = true, button = 'mob_save_export_file', ref_table = { slot = slot }, label = { is_zh and '导出' or 'Export' }, colour = G.C.BLUE, scale = 0.34, minw = 1.25, minh = 0.62 }),
+            { n = G.UIT.C, config = { align = 'cm', minw = 0.12 }, nodes = {} },
+            UIBox_button({ col = true, button = 'mob_save_import_file', ref_table = { slot = slot }, label = { is_zh and '导入' or 'Import' }, colour = G.C.ORANGE, scale = 0.34, minw = 1.25, minh = 0.62 }),
+            { n = G.UIT.C, config = { align = 'cm', minw = 0.12 }, nodes = {} },
+            UIBox_button({ col = true, button = 'mob_save_export_clip', ref_table = { slot = slot }, label = { is_zh and '复制' or 'Copy' }, colour = G.C.GREEN, scale = 0.34, minw = 1.20, minh = 0.62 }),
+            { n = G.UIT.C, config = { align = 'cm', minw = 0.12 }, nodes = {} },
+            UIBox_button({ col = true, button = 'mob_save_import_clip', ref_table = { slot = slot }, label = { is_zh and '粘贴' or 'Paste' }, colour = G.C.PURPLE, scale = 0.34, minw = 1.20, minh = 0.62 }),
+          },
+        }
+      end
+      rows[#rows + 1] = {
+        n = G.UIT.R,
+        config = { align = 'cm', padding = 0.05 },
+        nodes = {
+          { n = G.UIT.T, config = { text = is_zh and '提示：支持导入 Steam 导出的 balatro_steam_P1.json' or 'Tip: Compatible with balatro_steam_P*.json', scale = 0.28, colour = G.C.UI.TEXT_INACTIVE } },
+        },
+      }
+      return create_UIBox_generic_options({
+        back_func = 'options',
+        contents = rows,
+      })
+    end
+
+    if G and G.FUNCS then
+      G.FUNCS.mob_open_save_transfer = function(args)
+        if not (args and args.keep_status) then set_io_status('', false) end
+        G.SETTINGS.paused = true
+        G.FUNCS.overlay_menu({ definition = build_save_transfer_box() })
+      end
+      G.FUNCS.mob_save_export_file = function(e)
+        local slot = e and e.config and e.config.ref_table and e.config.ref_table.slot or 1
+        M.request_export_profile(slot, 'file')
+      end
+      G.FUNCS.mob_save_import_file = function(e)
+        local slot = e and e.config and e.config.ref_table and e.config.ref_table.slot or 1
+        M.request_import_profile(slot, 'file')
+      end
+      G.FUNCS.mob_save_export_clip = function(e)
+        local slot = e and e.config and e.config.ref_table and e.config.ref_table.slot or 1
+        M.request_export_profile(slot, 'clipboard')
+      end
+      G.FUNCS.mob_save_import_clip = function(e)
+        local slot = e and e.config and e.config.ref_table and e.config.ref_table.slot or 1
+        M.request_import_profile(slot, 'clipboard')
+      end
+    end
+
+    -- Inject 「配置导入/导出」 entry into Balatro's native 选项 (Options) modal
+    if type(create_UIBox_options) == 'function' then
+      local raw_create_options = create_UIBox_options
+      create_UIBox_options = function(...)
+        local is_zh = ((G and G.SETTINGS and G.SETTINGS.language) == 'zh_CN' or (G and G.SETTINGS and G.SETTINGS.language) == 'zh_TW')
+        local current_seed = nil
+        local restart = nil
+        local main_menu = nil
+        local your_collection = nil
+        local credits = nil
+        if G.E_MANAGER then
+          G.E_MANAGER:add_event(Event({
+            blockable = false,
+            func = function()
+              G.REFRESH_ALERTS = true
+              return true
+            end,
+          }))
+        end
+        if G.STAGE == G.STAGES.RUN then
+          restart = UIBox_button{ id = 'restart_button', label = { localize('b_start_new_run') }, button = 'setup_run', minw = 5 }
+          main_menu = UIBox_button{ label = { localize('b_main_menu') }, button = 'go_to_menu', minw = 5 }
+          your_collection = UIBox_button{ label = { localize('b_collection') }, button = 'your_collection', minw = 5, id = 'your_collection' }
+          if G.GAME and G.GAME.seeded then
+            current_seed = {
+              n = G.UIT.R,
+              config = { align = 'cm', padding = 0.05 },
+              nodes = {
+                { n = G.UIT.C, config = { align = 'cm', padding = 0 }, nodes = { { n = G.UIT.T, config = { text = localize('b_seed') .. ': ', scale = 0.4, colour = G.C.WHITE } } } },
+                { n = G.UIT.C, config = { align = 'cm', padding = 0, minh = 0.8 }, nodes = { { n = G.UIT.R, config = { align = 'cm', r = 0.1, colour = G.C.RED, minw = 1.8, minh = 0.5, padding = 0.1, emboss = 0.05 }, nodes = { { n = G.UIT.T, config = { text = tostring(G.GAME.pseudorandom.seed), scale = 0.43, colour = G.C.UI.TEXT_LIGHT, shadow = true } } } } } },
+                UIBox_button({ col = true, button = 'copy_seed', label = { localize('b_copy') }, colour = G.C.BLUE, scale = 0.3, minw = 1.3, minh = 0.5 }),
+              },
+            }
+          end
+        end
+        if G.STAGE == G.STAGES.MAIN_MENU then
+          credits = UIBox_button{ label = { localize('b_credits') }, button = 'show_credits', minw = 5 }
+        end
+        local settings = UIBox_button({ button = 'settings', label = { localize('b_settings') }, minw = 5, focus_args = { snap_to = true } })
+        local save_transfer = UIBox_button({ button = 'mob_open_save_transfer', label = { is_zh and '配置导入/导出' or 'Save Import / Export' }, minw = 5, colour = G.C.BLUE })
+        local high_scores = UIBox_button{ label = { localize('b_stats') }, button = 'high_scores', minw = 5 }
+        local customize = UIBox_button{ label = { localize('b_customize_deck') }, button = 'customize_deck', minw = 5 }
+        local ok_ui, built = pcall(create_UIBox_generic_options, {
+          contents = {
+            settings,
+            save_transfer,
+            current_seed,
+            restart,
+            main_menu,
+            high_scores,
+            your_collection,
+            customize,
+            credits,
+          },
+        })
+        if ok_ui and built then return built end
+        return raw_create_options(...)
+      end
+    end
+  end
+
   -- Add dedicated 「移动 / Mobile」 tab inside Balatro's native Settings modal
   if type(create_UIBox_settings) == 'function' and G and G.UIDEF and type(G.UIDEF.settings_tab) == 'function' then
     local raw_settings_tab = G.UIDEF.settings_tab
@@ -3525,6 +4253,7 @@ do
   function love.update(dt)
     local t0 = love.timer.getTime()
     poll_fold_state(t0)
+    if M.poll_save_io_result then M.poll_save_io_result(t0) end
     if raw_update then raw_update(dt) end
     if long_press.active and not long_press.triggered and is_mobile_mode() then
       if (t0 - long_press.start_time) >= 0.32 then

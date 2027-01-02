@@ -838,6 +838,48 @@ function B.attach(mob)
             }
           end
           results._pk_init, results._pk_hl, results._pk_shot = nil, nil, nil
+          next_stage('test_save_transfer_roundtrip')
+        end
+
+      elseif stage == 'test_save_transfer_roundtrip' then
+        if not results._st_done then
+          results._st_done = true
+          local had_p2 = love.filesystem.getInfo('2/profile.jkr') ~= nil
+          local p2_backup = had_p2 and love.filesystem.read('2/profile.jkr') or nil
+          if G.FUNCS and G.FUNCS.mob_open_save_transfer then
+            G.FUNCS.mob_open_save_transfer({})
+          end
+          local modal_open = (G.OVERLAY_MENU ~= nil)
+          local json_str = mob.export_profile_json and mob.export_profile_json(1) or nil
+          local export_ok = (type(json_str) == 'string' and json_str:sub(1, 1) == '{' and json_str:find('balatro_profile_v1', 1, true) ~= nil)
+          local imp_ok, imp_msg = false, 'missing fn'
+          if export_ok and mob.import_profile_json then
+            imp_ok, imp_msg = mob.import_profile_json(2, json_str)
+          end
+          local p2_exists = love.filesystem.getInfo('2/profile.jkr') ~= nil
+          local bad_ok = true
+          if mob.import_profile_json then
+            bad_ok = mob.import_profile_json(3, '{"bad":true}')
+          end
+          -- Clean up temp test slot 2 if it did not exist prior
+          if had_p2 and p2_backup then
+            love.filesystem.write('2/profile.jkr', p2_backup)
+          elseif not had_p2 then
+            pcall(love.filesystem.remove, '2/profile.jkr')
+            pcall(love.filesystem.remove, '2/meta.jkr')
+            pcall(love.filesystem.remove, '2/save.jkr')
+            pcall(love.filesystem.remove, '2/unlock_notify.jkr')
+          end
+          if G.FUNCS and G.FUNCS.exit_overlay_menu then pcall(G.FUNCS.exit_overlay_menu) end
+          results.interactions.save_transfer_roundtrip = {
+            pass = (modal_open and export_ok and imp_ok and p2_exists and (not bad_ok)),
+            modalOpen = modal_open,
+            exportOk = export_ok,
+            importOk = imp_ok,
+            importMsg = imp_msg,
+            p2Written = p2_exists,
+            badRejected = (not bad_ok),
+          }
           next_stage('done')
           finish()
         end
