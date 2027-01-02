@@ -136,7 +136,7 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --target "$GITHUB_SHA" --title "Emulator Debug" --notes "Latest failure logs" --prerelease || true
           fi
-          for f in emu-shots/diag_summary.txt emu-shots/verify_quadrants.log emu-shots/emu_script.log emu-shots/adb_logcat.txt emu-shots/emu_01_title.png emu-shots/emu_02_after_tap.png; do
+          for f in emu-shots/diag_summary.txt emu-shots/verify_quadrants.log emu-shots/emu_script.log emu-shots/adb_logcat.txt emu-shots/emu_01_title.png emu-shots/emu_02_after_tap.png emu-shots/emu_03_import_picker.png emu-shots/emu_04_after_import_cancel.png; do
             if [ -s "$f" ]; then
               gh release upload "$TAG" "$f" --clobber || true
             fi

@@ -71,4 +71,74 @@ if [ -z "$PID2" ]; then
   exit 1
 fi
 
-grep -E "BALATRO_BOOT|BALATRO_ERR|BalatroFoldable|SDL/APP" emu-shots/adb_logcat.txt || true
+png_wh() {
+  node -e "const fs=require('fs');const b=fs.readFileSync(process.argv[1]);if(b.length<24||b[0]!==137||b[1]!==80||b[2]!==78||b[3]!==71){process.exit(1);}console.log(b.readUInt32BE(16)+'x'+b.readUInt32BE(20));" "$1" 2>/dev/null || echo "0x0"
+}
+
+echo "=== Verifying Portrait Save Import Picker ==="
+adb shell run-as com.balatro.native_mobile sh -c "mkdir -p files/save/BalatroMobile && printf 'action=import\nslot=1\nid=999\nfilename=balatro_P1.json\n' > files/save/BalatroMobile/save_io_req.txt"
+
+PICKER_PORTRAIT=0
+PICKER_SIZE="0x0"
+for i in $(seq 1 8); do
+  sleep 1
+  adb shell screencap -p /sdcard/emu_03_import_picker.png || true
+  adb pull /sdcard/emu_03_import_picker.png emu-shots/emu_03_import_picker.png || true
+  PICKER_SIZE=$(png_wh emu-shots/emu_03_import_picker.png)
+  PW=$(echo "$PICKER_SIZE" | cut -dx -f1)
+  PH=$(echo "$PICKER_SIZE" | cut -dx -f2)
+  echo "Import picker poll $i: ${PW}x${PH}"
+  adb shell dumpsys activity top | grep -E "ACTIVITY|mRequestedOrientation" | head -n 10 || true
+  if [ "$PW" -gt 0 ] && [ "$PH" -gt 0 ] && [ "$PW" -lt "$PH" ]; then
+    PICKER_PORTRAIT=1
+    break
+  fi
+done
+
+if [ "$PICKER_PORTRAIT" -ne 1 ]; then
+  echo "ERROR: Import picker did NOT open in portrait! Last size=$PICKER_SIZE"
+  adb logcat -d > emu-shots/adb_logcat.txt
+  grep -E "BALATRO_BOOT|BALATRO_ERR|BalatroFoldable|BalatroSavePicker|AndroidRuntime|FATAL" emu-shots/adb_logcat.txt || true
+  exit 1
+fi
+echo "SUCCESS: Import picker opened in portrait ($PICKER_SIZE)"
+
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+adb shell screencap -p /sdcard/emu_04_after_import_cancel.png || true
+adb pull /sdcard/emu_04_after_import_cancel.png emu-shots/emu_04_after_import_cancel.png || true
+RET_SIZE=$(png_wh emu-shots/emu_04_after_import_cancel.png)
+RW=$(echo "$RET_SIZE" | cut -dx -f1)
+RH=$(echo "$RET_SIZE" | cut -dx -f2)
+if [ "$RW" -le "$RH" ]; then
+  echo "Still portrait ($RET_SIZE) after first BACK; sending second KEYCODE_BACK"
+  adb shell input keyevent KEYCODE_BACK
+  sleep 2
+  adb shell screencap -p /sdcard/emu_04_after_import_cancel.png || true
+  adb pull /sdcard/emu_04_after_import_cancel.png emu-shots/emu_04_after_import_cancel.png || true
+  RET_SIZE=$(png_wh emu-shots/emu_04_after_import_cancel.png)
+  RW=$(echo "$RET_SIZE" | cut -dx -f1)
+  RH=$(echo "$RET_SIZE" | cut -dx -f2)
+fi
+echo "After cancelling import picker: ${RW}x${RH}"
+if [ "$RW" -le "$RH" ]; then
+  echo "ERROR: Did not return to landscape BalatroActivity after cancelling import picker! size=$RET_SIZE"
+  adb logcat -d > emu-shots/adb_logcat.txt
+  exit 1
+fi
+
+PID3=$(adb shell "pidof com.balatro.native_mobile || true" | tr -d '\r\n ')
+echo "App PID after import cancel: '$PID3'"
+adb logcat -d > emu-shots/adb_logcat.txt
+if [ -z "$PID3" ]; then
+  echo "ERROR: App process died after cancelling import picker!"
+  tail -n 120 emu-shots/adb_logcat.txt
+  exit 1
+fi
+if grep -qE "BALATRO_ERR|Oops! Something went wrong|Process: com\.balatro|AndroidRuntime.*com\.balatro|FATAL EXCEPTION" emu-shots/adb_logcat.txt; then
+  echo "ERROR: Fatal crash detected in logcat after import picker!"
+  grep -nE -C 5 "BALATRO_ERR|Oops! Something went wrong|Process: com\.balatro|AndroidRuntime|FATAL EXCEPTION" emu-shots/adb_logcat.txt || true
+  exit 1
+fi
+
+grep -E "BALATRO_BOOT|BALATRO_ERR|BalatroFoldable|BalatroSavePicker|SDL/APP" emu-shots/adb_logcat.txt || true

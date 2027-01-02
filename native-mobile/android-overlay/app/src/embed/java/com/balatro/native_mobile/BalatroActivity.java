@@ -4,7 +4,6 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Rect;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -26,8 +25,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.Charset;
 import java.util.Locale;
 
@@ -53,9 +50,7 @@ public class BalatroActivity extends GameActivity {
         "SM-F9", "SM-F7"
     };
 
-    private static final int REQ_EXPORT_SAVE = 4101;
-    private static final int REQ_IMPORT_SAVE = 4102;
-    private static final int MAX_IMPORT_BYTES = 4 * 1024 * 1024;
+    private static final int REQ_SAVE_PICKER = 4103;
     private static final long SAVE_IO_POLL_MS = 250L;
 
     private WindowInfoTrackerCallbackAdapter windowInfoTracker;
@@ -65,9 +60,6 @@ public class BalatroActivity extends GameActivity {
 
     private Handler ioHandler;
     private Runnable ioPoller;
-    private int pendingIoSlot = 1;
-    private String pendingIoId = "";
-    private String pendingIoAction = "";
     private boolean ioPickerOpen = false;
 
     @Override
@@ -131,6 +123,9 @@ public class BalatroActivity extends GameActivity {
         applyCutoutMode();
         applyAdaptiveOrientation();
         applyImmersive();
+        if (ioPickerOpen && !SavePickerActivity.isRunning()) {
+            ioPickerOpen = false;
+        }
         if (ioHandler != null && ioPoller != null) {
             ioHandler.removeCallbacks(ioPoller);
             ioHandler.postDelayed(ioPoller, SAVE_IO_POLL_MS);
@@ -175,7 +170,7 @@ public class BalatroActivity extends GameActivity {
     }
 
     private void checkSaveIoRequest() {
-        if (ioPickerOpen) return;
+        if (ioPickerOpen || SavePickerActivity.isRunning()) return;
         File reqFile = new File(getSaveRoot(), "save_io_req.txt");
         if (!reqFile.exists()) return;
         String text = readSmallTextFile(reqFile);
@@ -201,96 +196,32 @@ public class BalatroActivity extends GameActivity {
         }
         if (slot < 1 || slot > 3) slot = 1;
 
-        pendingIoSlot = slot;
-        pendingIoId = id;
-        pendingIoAction = action;
         ioPickerOpen = true;
 
         try {
-            if ("export".equals(action)) {
-                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("application/json");
-                intent.putExtra(Intent.EXTRA_TITLE, filename);
-                startActivityForResult(intent, REQ_EXPORT_SAVE);
-            } else if ("import".equals(action)) {
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                startActivityForResult(intent, REQ_IMPORT_SAVE);
+            if ("export".equals(action) || "import".equals(action)) {
+                Intent intent = new Intent(this, SavePickerActivity.class);
+                intent.putExtra(SavePickerActivity.EXTRA_ACTION, action);
+                intent.putExtra(SavePickerActivity.EXTRA_SLOT, slot);
+                intent.putExtra(SavePickerActivity.EXTRA_ID, id);
+                intent.putExtra(SavePickerActivity.EXTRA_FILENAME, filename);
+                startActivityForResult(intent, REQ_SAVE_PICKER);
+                overridePendingTransition(0, 0);
             } else {
                 ioPickerOpen = false;
                 writeSaveIoResult("error", action, slot, id, "unknown action");
             }
         } catch (Throwable t) {
             ioPickerOpen = false;
-            Log.w(TAG, "Failed launching SAF picker: " + t.getMessage());
+            Log.w(TAG, "Failed launching SavePickerActivity: " + t.getMessage());
             writeSaveIoResult("error", action, slot, id, t.getMessage());
         }
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode == REQ_EXPORT_SAVE || requestCode == REQ_IMPORT_SAVE) {
+        if (requestCode == REQ_SAVE_PICKER) {
             ioPickerOpen = false;
-            int slot = pendingIoSlot;
-            String id = pendingIoId;
-            String action = requestCode == REQ_EXPORT_SAVE ? "export" : "import";
-
-            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
-                writeSaveIoResult("cancel", action, slot, id, "cancelled");
-                return;
-            }
-            Uri uri = data.getData();
-            try {
-                if (requestCode == REQ_EXPORT_SAVE) {
-                    File src = new File(getSaveRoot(), "save_io_export_data.json");
-                    if (!src.exists()) {
-                        writeSaveIoResult("error", action, slot, id, "missing export payload");
-                        return;
-                    }
-                    try (FileInputStream fis = new FileInputStream(src);
-                         OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
-                        if (os == null) {
-                            writeSaveIoResult("error", action, slot, id, "cannot open output stream");
-                            return;
-                        }
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = fis.read(buf)) > 0) {
-                            os.write(buf, 0, n);
-                        }
-                        os.flush();
-                    }
-                    //noinspection ResultOfMethodCallIgnored
-                    src.delete();
-                    writeSaveIoResult("ok", action, slot, id, "saved");
-                } else {
-                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                    try (InputStream is = getContentResolver().openInputStream(uri)) {
-                        if (is == null) {
-                            writeSaveIoResult("error", action, slot, id, "cannot open input stream");
-                            return;
-                        }
-                        byte[] buf = new byte[8192];
-                        int n;
-                        int total = 0;
-                        while ((n = is.read(buf)) > 0) {
-                            total += n;
-                            if (total > MAX_IMPORT_BYTES) {
-                                writeSaveIoResult("error", action, slot, id, "file too large");
-                                return;
-                            }
-                            bos.write(buf, 0, n);
-                        }
-                    }
-                    writeAtomically(new File(getSaveRoot(), "save_io_import_data.json"), bos.toByteArray());
-                    writeSaveIoResult("ok", action, slot, id, "loaded");
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "SAF save I/O failed: " + t.getMessage());
-                writeSaveIoResult("error", action, slot, id, t.getMessage());
-            }
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
