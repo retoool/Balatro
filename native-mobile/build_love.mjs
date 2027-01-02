@@ -200,7 +200,7 @@ function patchShader(name, src) {
       out = out.replace(/extern\s+float\s+vortex_amt;/, 'extern MY_HIGHP_OR_MEDIUMP float vortex_amt;');
     }
   }
-  // Mobile GPU CRT fixes: 3x3 bloom, no smoothstep arc cutoff under GL_ES, and no screen_scale vertex distortion
+  // Mobile GPU CRT fixes: 3x3 bloom, no smoothstep arc cutoff under GL_ES, FP16-safe noise, and no screen_scale vertex distortion
   if (name === 'CRT.fs') {
     out = out
       .replace(
@@ -212,9 +212,16 @@ function patchShader(name, src) {
         '#ifdef GL_ES\n    MY_HIGHP_OR_MEDIUMP number mask = 1.0;\n#else\n    MY_HIGHP_OR_MEDIUMP number mask = (1.0 - smoothstep(1.0-feather_fac,1.0,abs(tc.x) - BUFF))\n                * (1.0 - smoothstep(1.0-feather_fac,1.0,abs(tc.y) - BUFF));\n#endif'
       )
       .replace(
+        /MY_HIGHP_OR_MEDIUMP number x = \(tc\.x - mod\(tc\.x, 0\.002\)\) \* \(tc\.y - mod\(tc\.y, 0\.0013\)\) \* time \* 1000\.0;\s*x = mod\( x, 13\.0 \) \* mod\( x, 123\.0 \);\s*MY_HIGHP_OR_MEDIUMP number dx = mod\( x, 0\.11 \)\/0\.11;/,
+        '#ifdef GL_ES\n    MY_HIGHP_OR_MEDIUMP vec2 ncell = floor(tc * vec2(250.0, 250.0));\n    MY_HIGHP_OR_MEDIUMP float tseed = mod(time, 31.4159);\n    MY_HIGHP_OR_MEDIUMP float nphase = mod(ncell.x * 0.129898 + ncell.y * 0.78233 + tseed * 1.73, 6.2831853);\n    MY_HIGHP_OR_MEDIUMP number dx = fract(sin(nphase) * 437.5453);\n#else\n    MY_HIGHP_OR_MEDIUMP number x = (tc.x - mod(tc.x, 0.002)) * (tc.y - mod(tc.y, 0.0013)) * time * 1000.0;\n    x = mod( x, 13.0 ) * mod( x, 123.0 );\n    MY_HIGHP_OR_MEDIUMP number dx = mod( x, 0.11 )/0.11;\n#endif'
+      )
+      .replace(
         /if \(hovering <= 0\.\)\{\s*return transform_projection \* vertex_position;\s*\}\s*MY_HIGHP_OR_MEDIUMP float mid_dist = screen_scale\*length\(vertex_position\.xy\/screen_scale - 0\.5\*love_ScreenSize\.xy\)\/length\(love_ScreenSize\.xy\);\s*MY_HIGHP_OR_MEDIUMP vec2 mouse_offset = \(vertex_position\.xy - mouse_screen_pos\.xy\)\/screen_scale;\s*MY_HIGHP_OR_MEDIUMP float scale = 0\.002\*\(-0\.03 - 0\.3\*max\(0\., 0\.3-mid_dist\)\)\s*\*hovering\*\(length\(mouse_offset\)\*length\(mouse_offset\)\)\/\(2\. -mid_dist\);\s*return transform_projection \* vertex_position \+ vec4\(0,0,0,scale\);/,
         '#ifdef GL_ES\n    return transform_projection * vertex_position;\n#else\n    if (hovering <= 0.){\n        return transform_projection * vertex_position;\n    }\n    MY_HIGHP_OR_MEDIUMP float mid_dist = length(vertex_position.xy - 0.5*love_ScreenSize.xy)/length(love_ScreenSize.xy);\n    MY_HIGHP_OR_MEDIUMP vec2 mouse_offset = (vertex_position.xy - mouse_screen_pos.xy)/screen_scale;\n    MY_HIGHP_OR_MEDIUMP float scale = 0.002*(-0.03 - 0.3*max(0., 0.3-mid_dist))\n                *hovering*(length(mouse_offset)*length(mouse_offset))/(2. -mid_dist);\n    return transform_projection * vertex_position + vec4(0,0,0,scale);\n#endif'
       );
+    if (!out.includes('nphase')) {
+      throw new Error('Failed to apply FP16-safe noise patch to CRT.fs!');
+    }
   }
   return out;
 }
