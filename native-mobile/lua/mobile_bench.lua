@@ -414,6 +414,81 @@ function B.attach(mob)
             highlightedAfter = hl,
             twoFingerEvents = mob.stats.two_finger_count,
           }
+          next_stage('test_hud_tags_layout')
+        end
+
+      elseif stage == 'test_hud_tags_layout' then
+        if not results._t1 and elapsed >= 0.05 then
+          results._t1 = true
+          if type(add_tag) == 'function' and Tag ~= nil then
+            add_tag(Tag('tag_double'))
+            add_tag(Tag('tag_investment'))
+          end
+        elseif not results._shot and elapsed >= 0.35 then
+          results._shot = true
+          local _, _, vp_w, vp_h = mob.get_game_viewport()
+          local denom = (G.TILESCALE or 1) * (G.TILESIZE or 1)
+          local deck_r = (G.deck and G.deck.T) and (G.deck.T.x + G.deck.T.w) or 0
+          local function check_tag_box(ui)
+            if not ui or not ui.T then return { ok = false, reason = 'missing' } end
+            local ox = (ui.container and ui.container ~= ui and ui.container.T and ui.container.T.x) or 0
+            local oy = (ui.container and ui.container ~= ui and ui.container.T and ui.container.T.y) or 0
+            local tx = ui.T.x
+            local tw = ui.T.w
+            local sl = (tx + ox) * denom
+            local sr = (tx + tw + ox) * denom
+            local st = (ui.T.y + oy) * denom
+            local sb = (ui.T.y + ui.T.h + oy) * denom
+            local clear_deck = tx >= deck_r + 0.05
+            local in_bounds = sl >= -2 and sr <= vp_w + 2 and st >= -2 and sb <= vp_h + 2
+            return {
+              ok = clear_deck and in_bounds,
+              clearDeck = clear_deck,
+              inBounds = in_bounds,
+              gapFromDeck = tx - deck_r,
+              screenBounds = { l = sl, r = sr, t = st, b = sb, vpW = vp_w, vpH = vp_h },
+            }
+          end
+          results._tag1 = G.HUD_tags and check_tag_box(G.HUD_tags[1]) or { ok = false, reason = 'no_tag1' }
+          results._tag2 = G.HUD_tags and check_tag_box(G.HUD_tags[2]) or { ok = false, reason = 'no_tag2' }
+          write_screenshot(mob.flags.shot_dir, '07_mobile_20_9_tags.png')
+        elseif not results._t2 and elapsed >= 0.55 then
+          results._t2 = true
+          if G.GAME and G.GAME.tags and G.GAME.tags[1] then
+            G.GAME.tags[1]:remove()
+          end
+        elseif elapsed >= 0.85 then
+          local _, _, vp_w, vp_h = mob.get_game_viewport()
+          local denom = (G.TILESCALE or 1) * (G.TILESIZE or 1)
+          local deck_r = (G.deck and G.deck.T) and (G.deck.T.x + G.deck.T.w) or 0
+          local promoted = G.HUD_tags and G.HUD_tags[1]
+          local p_ok = false
+          local p_gap = nil
+          local p_bounds = nil
+          if promoted and promoted.T then
+            local ox = (promoted.container and promoted.container ~= promoted and promoted.container.T and promoted.container.T.x) or 0
+            local oy = (promoted.container and promoted.container ~= promoted and promoted.container.T and promoted.container.T.y) or 0
+            local sl = (promoted.T.x + ox) * denom
+            local sr = (promoted.T.x + promoted.T.w + ox) * denom
+            local st = (promoted.T.y + oy) * denom
+            local sb = (promoted.T.y + promoted.T.h + oy) * denom
+            p_gap = promoted.T.x - deck_r
+            p_bounds = { l = sl, r = sr, t = st, b = sb, vpW = vp_w, vpH = vp_h }
+            p_ok = (promoted.T.x >= deck_r + 0.05) and (sl >= -2 and sr <= vp_w + 2 and st >= -2 and sb <= vp_h + 2)
+          end
+          results.interactions.hud_tags_no_deck_overlap = {
+            pass = (results._tag1 and results._tag1.ok) and (results._tag2 and results._tag2.ok) and p_ok,
+            tag1 = results._tag1,
+            tag2 = results._tag2,
+            promotedAfterRemove = { ok = p_ok, gapFromDeck = p_gap, screenBounds = p_bounds },
+          }
+          -- Clean up remaining test tag
+          if G.GAME and G.GAME.tags then
+            for i = #G.GAME.tags, 1, -1 do
+              if G.GAME.tags[i] then pcall(G.GAME.tags[i].remove, G.GAME.tags[i]) end
+            end
+          end
+          results._t1, results._t2, results._shot, results._tag1, results._tag2 = nil, nil, nil, nil, nil
           next_stage('test_long_press_inspect')
         end
 

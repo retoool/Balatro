@@ -3040,6 +3040,30 @@ do
     end
   end
 
+  local function sync_hud_tags_layout()
+    if not G or not G.HUD_tags or not G.HUD_tags[1] then return end
+    local ox = G.__mob_tag_offset_x
+    if ox == nil then ox = 0.7 end
+    local first = G.HUD_tags[1]
+    if first.alignment and first.alignment.offset then
+      first.alignment.type = 'bri'
+      first.alignment.offset.x = ox
+      first.alignment.offset.y = is_mobile_mode() and -0.10 or 0
+      first.alignment.prev_type = nil
+    end
+    for i = 1, #G.HUD_tags do
+      local t = G.HUD_tags[i]
+      if t then
+        if i > 1 and t.alignment then
+          t.alignment.prev_type = nil
+        end
+        safe_call(t, 'align_to_major')
+        safe_call(t, 'recalculate')
+        safe_call(t, 'hard_set_VT')
+      end
+    end
+  end
+
   function ATB_APPLY_MOBILE_LAYOUT()
     if not G or not G.window_prev or not G.TILESIZE or not G.TILESCALE then return end
     local w = G.__mob_win_w or love.graphics.getWidth()
@@ -3068,6 +3092,8 @@ do
 
     local area_h = mobile_mode and (1.12 * G.CARD_H) or (0.95 * G.CARD_H)
     local hand_h = get_hand_desired_h(mobile_mode)
+    local vis_right = (G.ROOM and G.ROOM.T) and (vis_w - G.ROOM.T.x) or G.TILE_W
+    local tag_rail_w = 1.08
 
     if wide_mobile then
       local extra_w = math.max(0, math.min(vis_w - 22.1, 5.5))
@@ -3085,10 +3111,15 @@ do
         end
 
         local play_left = 4.86 - left_shift + hud_safe_shift
+        local tag_right_max = vis_right - 0.16 - right_safe_shift
         if G.deck and G.deck.T then
+          local deck_right = math.min(G.TILE_W + right_shift - 0.35 - right_safe_shift, tag_right_max - tag_rail_w)
           G.deck.T.h = area_h
-          G.deck.T.x = G.TILE_W + right_shift - G.deck.T.w - 0.35 - right_safe_shift
+          G.deck.T.x = deck_right - G.deck.T.w
           G.deck.T.y = G.TILE_H - G.deck.T.h - 0.42
+          G.__mob_tag_offset_x = math.min(tag_right_max, deck_right + tag_rail_w) - G.TILE_W
+        else
+          G.__mob_tag_offset_x = tag_right_max - G.TILE_W
         end
 
         if G.hand and G.hand.T then
@@ -3144,6 +3175,7 @@ do
           safe_call(box, 'align_to_major')
           safe_call(box, 'recalculate')
         end
+        sync_hud_tags_layout()
       end
     else
       G.DRAW_HASH_BUFF = 2
@@ -3152,7 +3184,6 @@ do
       -- Square/foldable inner screens typically place cameras on the top edge, not left bezel
       local eff_hud_shift = is_square_or_portrait and 0 or hud_safe_shift
       local eff_right_shift = is_square_or_portrait and 0 or right_safe_shift
-      local vis_right = (G.ROOM and G.ROOM.T) and (vis_w - G.ROOM.T.x) or G.TILE_W
       local right_bound = math.min(G.TILE_W - 0.40, vis_right - 0.30) - eff_right_shift
 
       if G.STAGE == G.STAGES.RUN then
@@ -3164,15 +3195,21 @@ do
         end
 
         local play_left = 4.86 + eff_hud_shift
+        local tag_right_max = math.min(G.TILE_W + 0.70, vis_right - 0.14) - eff_right_shift
         if G.deck and G.deck.T then
           G.deck.T.h = area_h
           if mobile_mode then
-            G.deck.T.x = right_bound - G.deck.T.w
+            local deck_right = math.min(right_bound, tag_right_max - tag_rail_w)
+            G.deck.T.x = deck_right - G.deck.T.w
             G.deck.T.y = G.TILE_H - G.deck.T.h - 0.42
+            G.__mob_tag_offset_x = math.min(tag_right_max, deck_right + tag_rail_w) - G.TILE_W
           else
             G.deck.T.x = G.TILE_W - G.deck.T.w - 0.5
             G.deck.T.y = G.TILE_H - G.deck.T.h
+            G.__mob_tag_offset_x = 0.7
           end
+        else
+          G.__mob_tag_offset_x = mobile_mode and (tag_right_max - G.TILE_W) or 0.7
         end
 
         if G.hand and G.hand.T then
@@ -3223,6 +3260,7 @@ do
           safe_call(box, 'align_to_major')
           safe_call(box, 'recalculate')
         end
+        sync_hud_tags_layout()
       end
     end
 
@@ -3355,6 +3393,24 @@ do
       ensure_tutorial_progress(self.SETTINGS)
       local ret = raw_start_run(self, ...)
       ATB_APPLY_MOBILE_LAYOUT()
+      return ret
+    end
+  end
+
+  if type(add_tag) == 'function' then
+    local raw_add_tag = add_tag
+    add_tag = function(...)
+      local ret = raw_add_tag(...)
+      sync_hud_tags_layout()
+      return ret
+    end
+  end
+
+  if Tag and type(Tag.remove) == 'function' then
+    local raw_tag_remove = Tag.remove
+    function Tag:remove(...)
+      local ret = raw_tag_remove(self, ...)
+      sync_hud_tags_layout()
       return ret
     end
   end
