@@ -173,7 +173,10 @@ public class BalatroActivity extends GameActivity {
         if (ioPickerOpen || SavePickerActivity.isRunning()) return;
         File reqFile = new File(getSaveRoot(), "save_io_req.txt");
         if (!reqFile.exists()) return;
+        long ageMs = Math.max(0L, System.currentTimeMillis() - reqFile.lastModified());
+        if (reqFile.length() == 0 && ageMs < 1500L) return;
         String text = readSmallTextFile(reqFile);
+        if ((text == null || !text.contains("action=")) && ageMs < 1500L) return;
         //noinspection ResultOfMethodCallIgnored
         reqFile.delete();
         if (text == null || text.trim().isEmpty()) return;
@@ -200,6 +203,7 @@ public class BalatroActivity extends GameActivity {
 
         try {
             if ("export".equals(action) || "import".equals(action)) {
+                Log.i(TAG, "checkSaveIoRequest: launching SavePickerActivity action=" + action + " slot=" + slot + " id=" + id);
                 Intent intent = new Intent(this, SavePickerActivity.class);
                 intent.putExtra(SavePickerActivity.EXTRA_ACTION, action);
                 intent.putExtra(SavePickerActivity.EXTRA_SLOT, slot);

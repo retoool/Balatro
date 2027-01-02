@@ -70,6 +70,7 @@ public class SavePickerActivity extends Activity {
             String fn = launch.getStringExtra(EXTRA_FILENAME);
             if (fn != null && !fn.isEmpty()) filename = fn;
         }
+        Log.i(TAG, "onCreate action=" + action + " slot=" + slot + " id=" + reqId);
 
         if (savedInstanceState != null) {
             safLaunched = savedInstanceState.getBoolean(STATE_SAF_LAUNCHED, false);
@@ -213,6 +214,7 @@ public class SavePickerActivity extends Activity {
     }
 
     private void finishWithStatus(String status, String message) {
+        Log.i(TAG, "finishWithStatus status=" + status + " message=" + message);
         if (!resultWritten) {
             resultWritten = true;
             writeSaveIoResult(status, message);
