@@ -76,7 +76,12 @@ png_wh() {
 }
 
 echo "=== Verifying Portrait Save Import Picker ==="
-adb shell run-as com.balatro.native_mobile sh -c "mkdir -p files/save/BalatroMobile && printf 'action=import\nslot=1\nid=999\nfilename=balatro_P1.json\n' > files/save/BalatroMobile/save_io_req.txt"
+adb shell -T run-as com.balatro.native_mobile sh <<'EOF'
+set -e
+mkdir -p files/save/BalatroMobile
+printf 'action=import\nslot=1\nid=999\nfilename=balatro_P1.json\n' > files/save/BalatroMobile/save_io_req.txt
+ls -l files/save/BalatroMobile/save_io_req.txt
+EOF
 
 PICKER_PORTRAIT=0
 PICKER_SIZE="0x0"
