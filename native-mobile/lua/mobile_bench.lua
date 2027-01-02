@@ -489,6 +489,75 @@ function B.attach(mob)
             end
           end
           results._t1, results._t2, results._shot, results._tag1, results._tag2 = nil, nil, nil, nil, nil
+          next_stage('test_joker_tooltip_and_blank_deselect')
+        end
+
+      elseif stage == 'test_joker_tooltip_and_blank_deselect' then
+        if not results._jk_init then
+          results._jk_init = true
+          results._jk_added = {}
+          if G.jokers and type(create_card) == 'function' then
+            pcall(function()
+              for _, key in ipairs({ 'j_lusty_joker', 'j_wrathful_joker' }) do
+                local jc = create_card('Joker', G.jokers, nil, nil, nil, nil, key)
+                jc:add_to_deck(); G.jokers:emplace(jc)
+                results._jk_added[#results._jk_added + 1] = jc
+              end
+            end)
+          end
+        elseif not results._jk_click and elapsed >= 0.35 then
+          results._jk_click = true
+          local all_bm = true
+          local dirs = {}
+          if G.jokers and G.jokers.cards then
+            for i = 1, #G.jokers.cards do
+              local cfg = G.jokers.cards[i]:align_h_popup()
+              dirs[#dirs + 1] = cfg and cfg.type or 'nil'
+              if not cfg or cfg.type ~= 'bm' then all_bm = false end
+            end
+            local right_j = G.jokers.cards[#G.jokers.cards]
+            local jx, jy = obj_screen_center(right_j)
+            if jx then fast_tap(jx, jy, true) end
+            results._jk_all_bm = all_bm
+            results._jk_dirs = dirs
+          end
+        elseif not results._jk_shot and elapsed >= 0.85 then
+          results._jk_shot = true
+          local hl = G.jokers and G.jokers.highlighted and #G.jokers.highlighted or 0
+          local pinned = (G.__atb_pinned_card ~= nil)
+          local pdir = (G.__atb_pinned_card and G.__atb_pinned_card.align_h_popup) and G.__atb_pinned_card:align_h_popup().type or 'nil'
+          results._jk_hl_before = hl
+          results._jk_pinned_before = pinned
+          results._jk_popup_dir = pdir
+          write_screenshot(mob.flags.shot_dir, '14_mobile_joker_tooltip_below.png')
+        elseif not results._jk_blank and elapsed >= 1.05 then
+          results._jk_blank = true
+          -- Tap empty green felt well away from Jokers, hand, and deck
+          fast_tap(750, 330, true)
+        elseif elapsed >= 1.45 then
+          local hl_after = G.jokers and G.jokers.highlighted and #G.jokers.highlighted or 0
+          local pinned_after = (G.__atb_pinned_card ~= nil)
+          results.interactions.joker_tooltip_below_and_blank_deselect = {
+            pass = (results._jk_all_bm == true and results._jk_hl_before == 1 and results._jk_pinned_before == true and results._jk_popup_dir == 'bm' and hl_after == 0 and pinned_after == false),
+            allBelow = results._jk_all_bm,
+            dirs = results._jk_dirs,
+            hlBefore = results._jk_hl_before,
+            pinnedBefore = results._jk_pinned_before,
+            popupDir = results._jk_popup_dir,
+            hlAfter = hl_after,
+            pinnedAfter = pinned_after,
+          }
+          if results._jk_added and G.jokers then
+            for i = #results._jk_added, 1, -1 do
+              local jc = results._jk_added[i]
+              if jc and not jc.REMOVED then
+                pcall(jc.remove_from_deck, jc)
+                pcall(jc.remove, jc)
+              end
+            end
+          end
+          results._jk_init, results._jk_added, results._jk_click, results._jk_shot, results._jk_blank = nil, nil, nil, nil, nil
+          results._jk_all_bm, results._jk_dirs, results._jk_hl_before, results._jk_pinned_before, results._jk_popup_dir = nil, nil, nil, nil, nil
           next_stage('test_long_press_inspect')
         end
 
@@ -527,25 +596,37 @@ function B.attach(mob)
         if not results._t1 and elapsed >= 0.15 then
           results._t1 = true
           local dx, dy = obj_screen_center(G.deck)
-          if dx then fast_tap(dx, dy, true) end
-        elseif not results._shot1 and elapsed >= 0.80 then
+          results._dkX, results._dkY = dx, dy
+          if dx then
+            local denom = (G.TILESCALE or 1) * (G.TILESIZE or 1)
+            if love.mouse and love.mouse.setPosition then pcall(love.mouse.setPosition, dx, dy) end
+            G.CURSOR.T.x, G.CURSOR.T.y = dx / denom, dy / denom
+            G.CONTROLLER.cursor_position.x, G.CONTROLLER.cursor_position.y = dx, dy
+            pcall(G.CONTROLLER.get_cursor_collision, G.CONTROLLER, G.CURSOR.T)
+            pcall(G.CONTROLLER.update_focus, G.CONTROLLER)
+            pcall(G.CONTROLLER.set_cursor_hover, G.CONTROLLER)
+            love.mousepressed(dx, dy, 1, true)
+          end
+        elseif not results._shot1 and elapsed >= 0.70 then
           results._shot1 = true
-          results.interactions.deck_single_tap_preview = { pass = (G.deck_preview ~= nil) }
+          results.interactions.deck_long_press_preview = { pass = (G.deck_preview ~= nil) }
           write_screenshot(mob.flags.shot_dir, '03_mobile_deck_preview.png')
-        elseif not results._t2 and elapsed >= 1.05 then
+        elseif not results._t1_rel and elapsed >= 0.90 then
+          results._t1_rel = true
+          if results._dkX then love.mousereleased(results._dkX, results._dkY, 1, true) end
+        elseif not results._t2 and elapsed >= 1.25 then
           results._t2 = true
-          local btn = G.deck_preview and G.deck_preview.get_UIE_by_ID and G.deck_preview:get_UIE_by_ID('atb_deck_detail_btn')
-          local bx, by = uie_screen_center(btn)
-          if bx then fast_tap(bx, by, true) elseif G.FUNCS.atb_open_full_deck then G.FUNCS.atb_open_full_deck() end
-        elseif not results._shot2 and elapsed >= 1.85 then
+          results.interactions.deck_long_press_release_close = { pass = (G.deck_preview == nil and G.OVERLAY_MENU == nil) }
+          if results._dkX then fast_tap(results._dkX, results._dkY, true) end
+        elseif not results._shot2 and elapsed >= 1.95 then
           results._shot2 = true
-          results.interactions.deck_full_modal_open = { pass = (G.VIEWING_DECK == true and G.OVERLAY_MENU ~= nil) }
+          results.interactions.deck_single_tap_full_modal = { pass = (G.VIEWING_DECK == true and G.OVERLAY_MENU ~= nil) }
           write_screenshot(mob.flags.shot_dir, '04_mobile_full_deck_modal.png')
-        elseif not results._t3 and elapsed >= 2.10 then
+        elseif not results._t3 and elapsed >= 2.20 then
           results._t3 = true
           fast_tap(30, 30, true)
-        elseif elapsed >= 2.65 then
-          results._t1, results._t2, results._t3, results._shot1, results._shot2 = nil, nil, nil, nil, nil
+        elseif elapsed >= 2.75 then
+          results._t1, results._t1_rel, results._t2, results._t3, results._shot1, results._shot2, results._dkX, results._dkY = nil, nil, nil, nil, nil, nil, nil, nil
           results.interactions.deck_backdrop_close = { pass = (G.OVERLAY_MENU == nil) }
           next_stage('test_play_hand')
         end

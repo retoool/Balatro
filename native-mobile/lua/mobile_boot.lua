@@ -1259,7 +1259,9 @@ do
         end
       elseif G and area == G.hand then
         popup_direction, ox, oy = 'tm', 0, (self.highlighted and -0.35 or -0.40)
-      elseif (G and (area == G.jokers or area == G.consumeables))
+      elseif G and area == G.jokers then
+        popup_direction, ox, oy = 'bm', 0, 0.35
+      elseif (G and area == G.consumeables)
              or (self.T and G and G.CARD_H and self.T.y < G.CARD_H * 0.8) then
         if (G and area == G.consumeables) or (self.T and G and G.TILE_W and self.T.x > G.TILE_W * 0.55) then
           popup_direction, ox, oy = 'cl', -0.25, 0.25
@@ -2346,6 +2348,28 @@ do
   end
   M._find_card_at = find_card_at
 
+  M._is_point_on_deck = function(px, py)
+    if not G or not G.deck or not px or not py then return false end
+    if G.OVERLAY_MENU or (G.STAGES and G.STAGE ~= G.STAGES.RUN) then return false end
+    return point_in_box(px, py, G.deck, 0.22)
+  end
+
+  local function is_target_on_card_or_actions(target, px, py, card)
+    if not card then return false end
+    if target == card then return true end
+    if target and target.config and target.config.ref_table == card then return true end
+    local ch = card.children
+    if ch then
+      for _, key in ipairs({ 'use_button', 'buy_button', 'buy_and_use_button' }) do
+        local btn = ch[key]
+        if btn and (target == btn or point_in_box(px, py, btn, 0.14)) then
+          return true
+        end
+      end
+    end
+    return false
+  end
+
   if Controller and type(Controller.L_cursor_press) == 'function' then
     local raw_L_press = Controller.L_cursor_press
     function Controller:L_cursor_press(x, y)
@@ -2393,8 +2417,27 @@ do
         end
       end
 
-      if is_mobile_mode() and G and G.__atb_pinned_card and target ~= G.__atb_pinned_card then
-        ATB_CLEAR_PINNED_TOOLTIP()
+      if is_mobile_mode() and G and not G.OVERLAY_MENU then
+        if G.__atb_pinned_card and not is_target_on_card_or_actions(target, px, py, G.__atb_pinned_card) then
+          ATB_CLEAR_PINNED_TOOLTIP()
+        end
+        for _, area in ipairs({ G.jokers, G.consumeables }) do
+          if area and area.highlighted and #area.highlighted > 0 then
+            local keep = false
+            for i = 1, #area.highlighted do
+              if is_target_on_card_or_actions(target, px, py, area.highlighted[i]) then
+                keep = true
+                break
+              end
+            end
+            if not keep and target and target.area == area then
+              keep = true
+            end
+            if not keep and type(area.unhighlight_all) == 'function' then
+              pcall(area.unhighlight_all, area)
+            end
+          end
+        end
       end
       return ret
     end
@@ -2454,24 +2497,10 @@ do
       sync_buttons_visibility()
     end
 
-    G.FUNCS.atb_open_full_deck = function(e)
+    G.FUNCS.atb_open_deck_preview = function()
+      if G.deck_preview then return end
+      if G.OVERLAY_MENU or (G.STAGES and G.STAGE ~= G.STAGES.RUN) then return end
       ATB_CLEAR_PINNED_TOOLTIP()
-      G.FUNCS.atb_close_deck_preview()
-      return raw_deck_info(e)
-    end
-
-    G.FUNCS.deck_info = function(e)
-      if not is_mobile_mode() then
-        return raw_deck_info(e)
-      end
-      if G.deck_preview then
-        G.FUNCS.atb_close_deck_preview()
-        return
-      end
-      ATB_CLEAR_PINNED_TOOLTIP()
-      if G.buttons and G.buttons.states then
-        G.buttons.states.visible = false
-      end
       if G.UIDEF and G.UIDEF.deck_preview then
         local unit_px = (G.TILESIZE and G.TILESCALE) and (G.TILESIZE * G.TILESCALE) or 1
         local vis_w = (G.__mob_win_w or 0) / math.max(1, unit_px)
@@ -2488,40 +2517,29 @@ do
         M.haptic(0.010)
       end
     end
+
+    G.FUNCS.atb_open_full_deck = function(e)
+      ATB_CLEAR_PINNED_TOOLTIP()
+      G.FUNCS.atb_close_deck_preview()
+      return raw_deck_info(e)
+    end
+
+    -- Original Balatro UX: single tap on deck opens full deck modal directly (long-press opens basic preview)
+    G.FUNCS.deck_info = function(e)
+      if not is_mobile_mode() then
+        return raw_deck_info(e)
+      end
+      ATB_CLEAR_PINNED_TOOLTIP()
+      G.FUNCS.atb_close_deck_preview()
+      M.haptic(0.012)
+      return raw_deck_info(e)
+    end
   end
 
   if G and G.UIDEF and type(G.UIDEF.deck_preview) == 'function' then
     local raw_deck_preview = G.UIDEF.deck_preview
     G.UIDEF.deck_preview = function(args)
-      local t = raw_deck_preview(args)
-      if not is_mobile_mode() or not t or not t.nodes or not t.nodes[1] or not t.nodes[1].nodes then
-        return t
-      end
-      local lang = (G.SETTINGS and G.SETTINGS.language) or 'en-us'
-      -- Use localize() so characters are guaranteed to exist in Balatro's subsetted CJK fonts (avoids missing glyph boxes)
-      local detail_label = localize('b_full_deck')
-      local close_label = localize('b_back')
-
-      local action_row = {
-        n = G.UIT.R,
-        config = { align = 'cm', padding = 0.06 },
-        nodes = {
-          { n = G.UIT.C, config = { id = 'atb_deck_detail_btn', align = 'cm', minw = 2.6, minh = 0.62, padding = 0.08, r = 0.1, hover = true, colour = G.C.BLUE, button = 'atb_open_full_deck', shadow = true }, nodes = {
-            { n = G.UIT.T, config = { text = detail_label, scale = 0.36, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
-          }},
-          { n = G.UIT.C, config = { minw = 0.16 }, nodes = {} },
-          { n = G.UIT.C, config = { id = 'atb_deck_close_btn', align = 'cm', minw = 1.5, minh = 0.62, padding = 0.08, r = 0.1, hover = true, colour = G.C.JOKER_GREY, button = 'atb_close_deck_preview', shadow = true }, nodes = {
-            { n = G.UIT.T, config = { text = close_label, scale = 0.36, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
-          }},
-        },
-      }
-      local inner_nodes = t.nodes[1].nodes
-      local max_idx = 0
-      for k in pairs(inner_nodes) do
-        if type(k) == 'number' and k > max_idx then max_idx = k end
-      end
-      inner_nodes[max_idx + 1] = action_row
-      return t
+      return raw_deck_preview(args)
     end
   end
 
@@ -4098,7 +4116,7 @@ end
 do
   local active_touches = {}
   local two_finger = { active = false, triggered = false, first_time = 0 }
-  local long_press = { active = false, triggered = false, start_x = 0, start_y = 0, start_time = 0 }
+  local long_press = { active = false, triggered = false, is_deck = false, start_x = 0, start_y = 0, start_time = 0 }
 
   local function count_table(t)
     local n = 0
@@ -4143,7 +4161,8 @@ do
     if long_press.active then
       local ddx = x - long_press.start_x
       local ddy = y - long_press.start_y
-      if ddx * ddx + ddy * ddy > 18 * 18 then
+      local tol = (M._is_point_on_deck and M._is_point_on_deck(long_press.start_x, long_press.start_y)) and 28 or 18
+      if ddx * ddx + ddy * ddy > tol * tol then
         long_press.active = false
       end
     end
@@ -4233,6 +4252,7 @@ do
       local now = (love.timer and love.timer.getTime()) or 0
       long_press.active = true
       long_press.triggered = false
+      long_press.is_deck = false
       long_press.start_x = x
       long_press.start_y = y
       long_press.start_time = now
@@ -4333,13 +4353,19 @@ do
       end
     end
     if button == 1 and long_press.triggered then
-      -- Suppress accidental card click/buy after a long-press inspect
+      -- Suppress accidental card click/buy/full-deck after a long-press inspect
+      local was_deck = long_press.is_deck
       long_press.active = false
       long_press.triggered = false
+      long_press.is_deck = false
       cancel_controller_press()
+      if was_deck and G and G.FUNCS and G.FUNCS.atb_close_deck_preview then
+        G.FUNCS.atb_close_deck_preview()
+      end
       return
     end
     long_press.active = false
+    long_press.is_deck = false
     if raw_mr then return raw_mr(x, y, button, istouch) end
   end
 
@@ -4363,7 +4389,17 @@ do
     if M.poll_save_io_result then M.poll_save_io_result(t0) end
     if raw_update then raw_update(dt) end
     if long_press.active and not long_press.triggered and is_mobile_mode() then
-      if (t0 - long_press.start_time) >= 0.32 then
+      local held = t0 - long_press.start_time
+      if held >= 0.28 and M._is_point_on_deck and M._is_point_on_deck(long_press.start_x, long_press.start_y) then
+        long_press.triggered = true
+        long_press.is_deck = true
+        M.stats.long_press_count = M.stats.long_press_count + 1
+        cancel_controller_press()
+        if G and G.FUNCS and G.FUNCS.atb_open_deck_preview then
+          G.FUNCS.atb_open_deck_preview()
+        end
+        M.haptic(0.010)
+      elseif held >= 0.32 then
         local c = G and G.CONTROLLER
         local target = c and ((c.dragging and c.dragging.target) or (c.cursor_down and c.cursor_down.target) or (c.hovering and c.hovering.target) or (c.cursor_hover and c.cursor_hover.target))
         if (not target or getmetatable(target) ~= Card) and M._find_card_at then
@@ -4371,6 +4407,7 @@ do
         end
         if target and getmetatable(target) == Card then
           long_press.triggered = true
+          long_press.is_deck = false
           M.stats.long_press_count = M.stats.long_press_count + 1
           target.__mob_lp_pinned = true
           ATB_PIN_CARD_TOOLTIP(target)
