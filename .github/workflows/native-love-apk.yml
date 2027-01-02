@@ -108,6 +108,12 @@ jobs:
           name: android-emulator-verification
           path: emu-shots/
 
+      - name: Verify All 4 Screen Quadrants Are Rendered (No Black / Half-Black Screen)
+        run: |
+          set -o pipefail
+          mkdir -p emu-shots
+          node native-mobile/scripts/verify_android_screenshots.mjs emu-shots/emu_01_title.png emu-shots/emu_02_after_tap.png 2>&1 | tee emu-shots/verify_quadrants.log
+
       - name: Publish Diagnostic Bundle on Failure
         if: failure()
         env:
@@ -118,6 +124,8 @@ jobs:
           {
             echo "=== SHA: $GITHUB_SHA ==="
             ls -la emu-shots/ || true
+            echo "=== verify_quadrants.log ==="
+            cat emu-shots/verify_quadrants.log 2>/dev/null || echo "(no verify_quadrants.log)"
             echo "=== emu_script.log ==="
             cat emu-shots/emu_script.log 2>/dev/null || echo "(no emu_script.log)"
             echo "=== Filtered adb_logcat.txt ==="
@@ -128,14 +136,11 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --target "$GITHUB_SHA" --title "Emulator Debug" --notes "Latest failure logs" --prerelease || true
           fi
-          for f in emu-shots/diag_summary.txt emu-shots/emu_script.log emu-shots/adb_logcat.txt emu-shots/emu_01_title.png emu-shots/emu_02_after_tap.png; do
+          for f in emu-shots/diag_summary.txt emu-shots/verify_quadrants.log emu-shots/emu_script.log emu-shots/adb_logcat.txt emu-shots/emu_01_title.png emu-shots/emu_02_after_tap.png; do
             if [ -s "$f" ]; then
               gh release upload "$TAG" "$f" --clobber || true
             fi
           done
-
-      - name: Verify All 4 Screen Quadrants Are Rendered (No Black / Half-Black Screen)
-        run: node native-mobile/scripts/verify_android_screenshots.mjs emu-shots/emu_01_title.png emu-shots/emu_02_after_tap.png
 
       - name: Publish Verified APK & Android Screenshots to GitHub Release
         env:

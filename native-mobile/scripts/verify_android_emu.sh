@@ -58,7 +58,7 @@ if [ "$W" -lt "$H" ]; then
 fi
 
 adb shell input tap $((W * 37 / 100)) $((H * 86 / 100))
-sleep 5
+sleep 7
 PID2=$(adb shell "pidof com.balatro.native_mobile || true" | tr -d '\r\n ')
 echo "App PID after tap: '$PID2'"
 adb shell screencap -p /sdcard/emu_02_after_tap.png || true
