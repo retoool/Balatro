@@ -141,9 +141,9 @@ if [ -z "$PID3" ]; then
   tail -n 120 emu-shots/adb_logcat.txt
   exit 1
 fi
-if grep -qE "BALATRO_ERR|Oops! Something went wrong|Process: com\.balatro|AndroidRuntime.*com\.balatro|FATAL EXCEPTION" emu-shots/adb_logcat.txt; then
-  echo "ERROR: Fatal crash detected in logcat after import picker!"
-  grep -nE -C 5 "BALATRO_ERR|Oops! Something went wrong|Process: com\.balatro|AndroidRuntime|FATAL EXCEPTION" emu-shots/adb_logcat.txt || true
+if grep -qE "BALATRO_ERR|Oops! Something went wrong|Process: com\.balatro|AndroidRuntime.*com\.balatro|FATAL EXCEPTION|ANR in com\.balatro" emu-shots/adb_logcat.txt; then
+  echo "ERROR: Fatal crash or ANR detected in logcat after import picker!"
+  grep -nE -C 5 "BALATRO_ERR|Oops! Something went wrong|Process: com\.balatro|AndroidRuntime|FATAL EXCEPTION|ANR in com\.balatro" emu-shots/adb_logcat.txt || true
   exit 1
 fi
 
