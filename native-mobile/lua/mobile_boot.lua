@@ -862,6 +862,11 @@ if Game and type(Game.set_render_settings) == 'function' then
   function Game:set_render_settings()
     if self.SETTINGS and self.SETTINGS.GRAPHICS then
       self.SETTINGS.GRAPHICS.texture_scaling = 2
+      if IS_ANDROID and not self.SETTINGS.mobile_crt_v2_migrated then
+        self.SETTINGS.GRAPHICS.crt = 0
+        self.SETTINGS.GRAPHICS.bloom = 1
+        self.SETTINGS.mobile_crt_v2_migrated = true
+      end
     end
     return raw_set_render(self)
   end
@@ -2949,6 +2954,22 @@ do
   local FLAT_ONE = { 1.0, 1.0 }
   local logged_first_draw = false
   local logged_menu_ready = false
+  local crt_cached_shader = nil
+  local crt_uniform_cache = nil
+  local function crt_send(shader, name, val)
+    if crt_cached_shader ~= shader then
+      crt_cached_shader = shader
+      crt_uniform_cache = {}
+    end
+    local has = crt_uniform_cache[name]
+    if has == nil then
+      has = (type(shader.hasUniform) == 'function') and shader:hasUniform(name) or false
+      crt_uniform_cache[name] = has
+    end
+    if has then
+      shader:send(name, val)
+    end
+  end
 
   function Game:draw()
     local lg = love.graphics
@@ -3197,18 +3218,18 @@ do
       }
       G.screenwipe_amt = G.screenwipe_amt and (0.95 * G.screenwipe_amt + 0.05 * ((self.screenwipe and 0.4 or self.screenglitch and 0.4) or 0)) or 1
       local crt_eff = G.SETTINGS.GRAPHICS.crt * 0.3
-      crt:send('distortion_fac', FLAT_ONE)
-      crt:send('scale_fac', FLAT_ONE)
-      crt:send('feather_fac', 0.02)
-      crt:send('bloom_fac', (G.SETTINGS.GRAPHICS.bloom or 1) - 1)
-      crt:send('time', 400 + G.TIMERS.REAL)
-      crt:send('noise_fac', 0.001 * crt_eff / 100)
-      crt:send('crt_intensity', 0.16 * crt_eff / 100)
-      crt:send('glitch_intensity', 0)
-      crt:send('scanlines', self.CANVAS:getPixelHeight() * 0.75 / cscale)
-      crt:send('mouse_screen_pos', G.video_control and { win_w / 2, win_h / 2 } or { G.ARGS.eased_cursor_pos.sx, G.ARGS.eased_cursor_pos.sy })
-      crt:send('screen_scale', G.TILESCALE * G.TILESIZE)
-      crt:send('hovering', 0)
+      crt_send(crt, 'distortion_fac', FLAT_ONE)
+      crt_send(crt, 'scale_fac', FLAT_ONE)
+      crt_send(crt, 'feather_fac', 0.02)
+      crt_send(crt, 'bloom_fac', (G.SETTINGS.GRAPHICS.bloom or 1) - 1)
+      crt_send(crt, 'time', 400 + G.TIMERS.REAL)
+      crt_send(crt, 'noise_fac', 0.001 * crt_eff / 100)
+      crt_send(crt, 'crt_intensity', 0.16 * crt_eff / 100)
+      crt_send(crt, 'glitch_intensity', 0)
+      crt_send(crt, 'scanlines', self.CANVAS:getPixelHeight() * 0.75 / cscale)
+      crt_send(crt, 'mouse_screen_pos', G.video_control and { win_w / 2, win_h / 2 } or { G.ARGS.eased_cursor_pos.sx, G.ARGS.eased_cursor_pos.sy })
+      crt_send(crt, 'screen_scale', G.TILESCALE * G.TILESIZE)
+      crt_send(crt, 'hovering', 0)
       lg.setShader(crt)
     end
 

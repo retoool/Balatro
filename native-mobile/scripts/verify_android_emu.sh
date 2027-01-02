@@ -57,7 +57,7 @@ if [ "$W" -lt "$H" ]; then
   TMP=$W; W=$H; H=$TMP
 fi
 
-adb shell input tap $((W / 4)) $((H * 85 / 100))
+adb shell input tap $((W * 37 / 100)) $((H * 86 / 100))
 sleep 5
 PID2=$(adb shell "pidof com.balatro.native_mobile || true" | tr -d '\r\n ')
 echo "App PID after tap: '$PID2'"
